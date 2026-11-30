@@ -1,313 +1,108 @@
 ﻿import 'dotenv/config';
 import {
   AdminAction,
+  FinancePaymentMethod,
+  FinanceTransactionSource,
+  FinanceTransactionType,
   OrderStatus,
   PrismaClient,
+  ProductEtalaseStatus,
   ShopStatus,
+  StaffStatus,
+  StockMovementType,
   UserRole,
 } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
+import * as fs from 'fs';
+import * as path from 'path';
 
 const prisma = new PrismaClient();
 
-function daysAgo(n: number, hour = 10, minute = 0) {
-  const date = new Date();
-  date.setDate(date.getDate() - n);
-  date.setHours(hour, minute, 0, 0);
-  return date;
+function daysAgo(n: number, hour = 10, minute = 0) { const date = new Date(); date.setDate(date.getDate() - n); date.setHours(hour, minute, 0, 0); return date; }
+function addMinutes(date: Date, minutes: number) { return new Date(date.getTime() + minutes * 60 * 1000); }
+function slugify(s: string) { return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''); }
+function mapStaffStatus(s: string): StaffStatus { return s === 'Nonaktif' ? StaffStatus.Nonaktif : StaffStatus.Aktif; }
+function mapEtalase(s: string): ProductEtalaseStatus { return s === 'nonaktif' ? ProductEtalaseStatus.nonaktif : ProductEtalaseStatus.aktif; }
+function mapFinanceType(s: string) { return s === 'income' ? FinanceTransactionType.income : FinanceTransactionType.expense; }
+function mapFinanceSource(s: string) { return s === 'otomatis' ? FinanceTransactionSource.otomatis : FinanceTransactionSource.manual; }
+function mapFinanceMethod(s?: string): FinancePaymentMethod | null {
+  const v = (s || '').toLowerCase();
+  if (v.includes('qris')) return FinancePaymentMethod.qris;
+  if (v.includes('transfer') || v.includes('bank')) return FinancePaymentMethod.transfer;
+  if (v.includes('kas') || v.includes('tunai') || v.includes('cash')) return FinancePaymentMethod.kas;
+  return null;
 }
-
-function addMinutes(date: Date, minutes: number) {
-  return new Date(date.getTime() + minutes * 60 * 1000);
+function mapOrderStatus(s: string): OrderStatus {
+  if (s === 'diproses') return OrderStatus.diproses;
+  if (s === 'selesai') return OrderStatus.selesai;
+  if (s === 'dibatalkan') return OrderStatus.dibatalkan;
+  if (s === 'siap') return (OrderStatus as any).siap ?? OrderStatus.diproses;
+  return OrderStatus.pending;
 }
+function mapPaymentStatus(s: string) { return s === 'lunas' ? 'lunas' : s === 'batal' ? 'batal' : 'belum'; }
 
-type ShopSeed = {
-  email: string;
-  ownerName: string;
-  shopName: string;
-  slug: string;
-  status: ShopStatus;
-  nib: string | null;
-  description: string;
-  phone: string;
-  address: string;
-  createdAt: Date;
-  statusReason: string | null;
-};
-
+type ShopSeed = { email: string; ownerName: string; shopName: string; slug: string; status: ShopStatus; nib: string | null; description: string; phone: string; address: string; createdAt: Date; statusReason: string | null; };
 const ownerDefs: ShopSeed[] = [
-  {
-    email: 'owner.pending1@ratis.id',
-    ownerName: 'Sari Wulandari',
-    shopName: 'Warung Bu Sari',
-    slug: 'warung-bu-sari',
-    status: ShopStatus.pending,
-    nib: null,
-    description:
-      'Warung makan rumahan dengan menu masakan Jawa sehari-hari, melayani pesanan nasi kotak dan katering kecil.',
-    phone: '0812-3344-5566',
-    address: 'Jl. Kebon Jeruk No. 14, RT 03/RW 02, Bantul, D.I. Yogyakarta',
-    createdAt: daysAgo(0, 8, 15),
-    statusReason: null,
-  },
-  {
-    email: 'owner.pending2@ratis.id',
-    ownerName: 'Ahmad Subagyo',
-    shopName: 'Kripik Tempe Barokah',
-    slug: 'kripik-tempe-barokah',
-    status: ShopStatus.pending,
-    nib: '1234567890123',
-    description:
-      'Produsen camilan tempe dan keripik singkong dengan bahan baku lokal, cocok untuk oleh-oleh.',
-    phone: '0813-2211-8899',
-    address: 'Jl. Raya Malang No. 88, Kab. Malang, Jawa Timur',
-    createdAt: daysAgo(1, 14, 5),
-    statusReason: null,
-  },
-  {
-    email: 'owner.aktif1@ratis.id',
-    ownerName: 'Bagas Pratama',
-    shopName: 'Kopi Nusantara Lestari',
-    slug: 'kopi-nusantara-lestari',
-    status: ShopStatus.aktif,
-    nib: '1234567890124',
-    description:
-      'Kedai kopi yang menyediakan biji kopi single origin dari petani Gayo, Lampung, dan Toraja.',
-    phone: '0821-9988-1234',
-    address: 'Jl. Braga No. 21, Kota Bandung, Jawa Barat',
-    createdAt: daysAgo(45, 9, 30),
-    statusReason: null,
-  },
-  {
-    email: 'owner.aktif2@ratis.id',
-    ownerName: 'Sekar Ayu',
-    shopName: 'Batik Sekar Wangi',
-    slug: 'batik-sekar-wangi',
-    status: ShopStatus.aktif,
-    nib: '1234567890125',
-    description:
-      'Pengrajin batik tulis dan cap dengan motif tradisional Solo, menerima pesanan seragam dan kain panjang.',
-    phone: '0857-1122-3344',
-    address: 'Jl. Slamet Riyadi No. 102, Kota Surakarta, Jawa Tengah',
-    createdAt: daysAgo(60, 11, 0),
-    statusReason: null,
-  },
-  {
-    email: 'owner.aktif3@ratis.id',
-    ownerName: 'Dewi Lestari',
-    shopName: 'Keripik Tempe Mbok Nem',
-    slug: 'keripik-tempe-mbok-nem',
-    status: ShopStatus.aktif,
-    nib: '1234567890126',
-    description:
-      'Camilan keripik tempe dan pisang dengan resep keluarga, digoreng harian tanpa pengawet.',
-    phone: '0819-7766-0099',
-    address: 'Jl. Soekarno Hatta No. 45, Kota Malang, Jawa Timur',
-    createdAt: daysAgo(30, 8, 45),
-    statusReason: null,
-  },
-  {
-    email: 'owner.ditolak@ratis.id',
-    ownerName: 'Elly Kusnadi',
-    shopName: 'Dapur Oma Elly',
-    slug: 'dapur-oma-elly',
-    status: ShopStatus.ditolak,
-    nib: '1234567890127',
-    description: 'Katering rumahan untuk acara keluarga dan kantor.',
-    phone: '0812-0000-1122',
-    address: 'Jl. Pajajaran No. 5, Kota Bogor, Jawa Barat',
-    createdAt: daysAgo(7, 10, 20),
-    statusReason:
-      'Alamat usaha belum lengkap dan nomor kontak tidak dapat dihubungi saat verifikasi.',
-  },
-  {
-    email: 'owner.nonaktif@ratis.id',
-    ownerName: 'Nur Aisyah',
-    shopName: 'Toko Berkah Jaya',
-    slug: 'toko-berkah-jaya',
-    status: ShopStatus.nonaktif,
-    nib: '1234567890128',
-    description: 'Toko sembako dan kebutuhan rumah tangga harian.',
-    phone: '0813-4455-6677',
-    address: 'Jl. Margonda Raya No. 210, Kota Depok, Jawa Barat',
-    createdAt: daysAgo(90, 9, 10),
-    statusReason:
-      'Melanggar ketentuan platform: ditemukan indikasi pesanan fiktif berulang.',
-  },
+  { email: 'owner.pending1@ratis.id', ownerName: 'Sari Wulandari', shopName: 'Warung Bu Sari', slug: 'warung-bu-sari', status: ShopStatus.pending, nib: null, description: 'Warung makan rumahan dengan menu masakan Jawa sehari-hari, melayani pesanan nasi kotak dan katering kecil.', phone: '0812-3344-5566', address: 'Jl. Kebon Jeruk No. 14, RT 03/RW 02, Bantul, D.I. Yogyakarta', createdAt: daysAgo(0,8,15), statusReason: null },
+  { email: 'owner.pending2@ratis.id', ownerName: 'Ahmad Subagyo', shopName: 'Kripik Tempe Barokah', slug: 'kripik-tempe-barokah', status: ShopStatus.pending, nib: '1234567890123', description: 'Produsen camilan tempe dan keripik singkong dengan bahan baku lokal, cocok untuk oleh-oleh.', phone: '0813-2211-8899', address: 'Jl. Raya Malang No. 88, Kab. Malang, Jawa Timur', createdAt: daysAgo(1,14,5), statusReason: null },
+  { email: 'owner.aktif1@ratis.id', ownerName: 'Bagas Pratama', shopName: 'Kopi Nusantara Lestari', slug: 'kopi-nusantara-lestari', status: ShopStatus.aktif, nib: '1234567890124', description: 'Kedai kopi yang menyediakan biji kopi single origin dari petani Gayo, Lampung, dan Toraja.', phone: '0821-9988-1234', address: 'Jl. Braga No. 21, Kota Bandung, Jawa Barat', createdAt: daysAgo(45,9,30), statusReason: null },
+  { email: 'owner.aktif2@ratis.id', ownerName: 'Sekar Ayu', shopName: 'Batik Sekar Wangi', slug: 'batik-sekar-wangi', status: ShopStatus.aktif, nib: '1234567890125', description: 'Pengrajin batik tulis dan cap dengan motif tradisional Solo, menerima pesanan seragam dan kain panjang.', phone: '0857-1122-3344', address: 'Jl. Slamet Riyadi No. 102, Kota Surakarta, Jawa Tengah', createdAt: daysAgo(60,11,0), statusReason: null },
+  { email: 'owner.aktif3@ratis.id', ownerName: 'Dewi Lestari', shopName: 'Keripik Tempe Mbok Nem', slug: 'keripik-tempe-mbok-nem', status: ShopStatus.aktif, nib: '1234567890126', description: 'Camilan keripik tempe dan pisang dengan resep keluarga, digoreng harian tanpa pengawet.', phone: '0819-7766-0099', address: 'Jl. Soekarno Hatta No. 45, Kota Malang, Jawa Timur', createdAt: daysAgo(30,8,45), statusReason: null },
+  { email: 'owner.ditolak@ratis.id', ownerName: 'Elly Kusnadi', shopName: 'Dapur Oma Elly', slug: 'dapur-oma-elly', status: ShopStatus.ditolak, nib: '1234567890127', description: 'Katering rumahan untuk acara keluarga dan kantor.', phone: '0812-0000-1122', address: 'Jl. Pajajaran No. 5, Kota Bogor, Jawa Barat', createdAt: daysAgo(7,10,20), statusReason: 'Alamat usaha belum lengkap dan nomor kontak tidak dapat dihubungi saat verifikasi.' },
+  { email: 'owner.nonaktif@ratis.id', ownerName: 'Nur Aisyah', shopName: 'Toko Berkah Jaya', slug: 'toko-berkah-jaya', status: ShopStatus.nonaktif, nib: '1234567890128', description: 'Toko sembako dan kebutuhan rumah tangga harian.', phone: '0813-4455-6677', address: 'Jl. Margonda Raya No. 210, Kota Depok, Jawa Barat', createdAt: daysAgo(90,9,10), statusReason: 'Melanggar ketentuan platform: ditemukan indikasi pesanan fiktif berulang.' },
 ];
 
 const categoryData = [
-  { name: 'Makanan', slug: 'makanan' },
-  { name: 'Minuman', slug: 'minuman' },
-  { name: 'Kerajinan', slug: 'kerajinan' },
-  { name: 'Fashion', slug: 'fashion' },
-  { name: 'Pertanian', slug: 'pertanian' },
-  { name: 'Jasa', slug: 'jasa' },
+  { name: 'Makanan', slug: 'makanan' }, { name: 'Minuman', slug: 'minuman' }, { name: 'Kerajinan', slug: 'kerajinan' },
+  { name: 'Fashion', slug: 'fashion' }, { name: 'Pertanian', slug: 'pertanian' }, { name: 'Jasa', slug: 'jasa' },
+  { name: 'Kue Basah & Tradisional', slug: 'kue-basah-tradisional' }, { name: 'Pastry & Roti', slug: 'pastry-roti' }, { name: 'Hampers & Paket', slug: 'hampers-paket' },
 ];
-
-type ProductSeed = {
-  shopSlug: string;
-  categorySlug: string;
-  name: string;
-  price: number;
-  stock: number;
-};
-
+type ProductSeed = { shopSlug: string; categorySlug: string; name: string; price: number; stock: number };
 const productDefs: ProductSeed[] = [
-  {
-    shopSlug: 'kopi-nusantara-lestari',
-    categorySlug: 'minuman',
-    name: 'Kopi Arabika Gayo 200g',
-    price: 45000,
-    stock: 50,
-  },
-  {
-    shopSlug: 'kopi-nusantara-lestari',
-    categorySlug: 'minuman',
-    name: 'Kopi Robusta Lampung 200g',
-    price: 38000,
-    stock: 40,
-  },
-  {
-    shopSlug: 'kopi-nusantara-lestari',
-    categorySlug: 'minuman',
-    name: 'Cold Brew Botol 250ml',
-    price: 25000,
-    stock: 30,
-  },
-  {
-    shopSlug: 'batik-sekar-wangi',
-    categorySlug: 'fashion',
-    name: 'Batik Tulis Motif Parang',
-    price: 320000,
-    stock: 10,
-  },
-  {
-    shopSlug: 'batik-sekar-wangi',
-    categorySlug: 'kerajinan',
-    name: 'Selendang Batik Sutra',
-    price: 120000,
-    stock: 15,
-  },
-  {
-    shopSlug: 'batik-sekar-wangi',
-    categorySlug: 'fashion',
-    name: 'Kemeja Batik Pria Lengan Panjang',
-    price: 185000,
-    stock: 12,
-  },
-  {
-    shopSlug: 'keripik-tempe-mbok-nem',
-    categorySlug: 'makanan',
-    name: 'Keripik Tempe Original 250g',
-    price: 18000,
-    stock: 100,
-  },
-  {
-    shopSlug: 'keripik-tempe-mbok-nem',
-    categorySlug: 'makanan',
-    name: 'Keripik Pisang Cokelat 200g',
-    price: 22000,
-    stock: 80,
-  },
-  {
-    shopSlug: 'keripik-tempe-mbok-nem',
-    categorySlug: 'makanan',
-    name: 'Keripik Singkong Balado 200g',
-    price: 16000,
-    stock: 90,
-  },
+  { shopSlug: 'kopi-nusantara-lestari', categorySlug: 'minuman', name: 'Kopi Arabika Gayo 200g', price: 45000, stock: 50 },
+  { shopSlug: 'kopi-nusantara-lestari', categorySlug: 'minuman', name: 'Kopi Robusta Lampung 200g', price: 38000, stock: 40 },
+  { shopSlug: 'kopi-nusantara-lestari', categorySlug: 'minuman', name: 'Cold Brew Botol 250ml', price: 25000, stock: 30 },
+  { shopSlug: 'batik-sekar-wangi', categorySlug: 'fashion', name: 'Batik Tulis Motif Parang', price: 320000, stock: 10 },
+  { shopSlug: 'batik-sekar-wangi', categorySlug: 'kerajinan', name: 'Selendang Batik Sutra', price: 120000, stock: 15 },
+  { shopSlug: 'batik-sekar-wangi', categorySlug: 'fashion', name: 'Kemeja Batik Pria Lengan Panjang', price: 185000, stock: 12 },
+  { shopSlug: 'keripik-tempe-mbok-nem', categorySlug: 'makanan', name: 'Keripik Tempe Original 250g', price: 18000, stock: 100 },
+  { shopSlug: 'keripik-tempe-mbok-nem', categorySlug: 'makanan', name: 'Keripik Pisang Cokelat 200g', price: 22000, stock: 80 },
+  { shopSlug: 'keripik-tempe-mbok-nem', categorySlug: 'makanan', name: 'Keripik Singkong Balado 200g', price: 16000, stock: 90 },
 ];
 
 const extraUsers = [
-  {
-    email: 'staff1@ratis.id',
-    name: 'Bagus Anugrah',
-    role: UserRole.STAFF,
-    shopSlug: 'kopi-nusantara-lestari',
-  },
-  {
-    email: 'staff2@ratis.id',
-    name: 'Siti Rahayu',
-    role: UserRole.STAFF,
-    shopSlug: 'batik-sekar-wangi',
-  },
-  {
-    email: 'cust1@ratis.id',
-    name: 'Dian Nugraha',
-    role: UserRole.CUSTOMER,
-    shopSlug: null,
-  },
-  {
-    email: 'cust2@ratis.id',
-    name: 'Maya Hapsari',
-    role: UserRole.CUSTOMER,
-    shopSlug: null,
-  },
-  {
-    email: 'cust3@ratis.id',
-    name: 'Rizky Ramadhan',
-    role: UserRole.CUSTOMER,
-    shopSlug: null,
-  },
+  { email: 'staff1@ratis.id', name: 'Bagus Anugrah', role: UserRole.STAFF, shopSlug: 'kopi-nusantara-lestari' },
+  { email: 'staff2@ratis.id', name: 'Siti Rahayu', role: UserRole.STAFF, shopSlug: 'batik-sekar-wangi' },
+  { email: 'cust1@ratis.id', name: 'Dian Nugraha', role: UserRole.CUSTOMER, shopSlug: null },
+  { email: 'cust2@ratis.id', name: 'Maya Hapsari', role: UserRole.CUSTOMER, shopSlug: null },
+  { email: 'cust3@ratis.id', name: 'Rizky Ramadhan', role: UserRole.CUSTOMER, shopSlug: null },
 ];
 
 const orderStatusPattern: OrderStatus[] = [
-  OrderStatus.selesai,
-  OrderStatus.selesai,
-  OrderStatus.diproses,
-  OrderStatus.pending,
-  OrderStatus.selesai,
-  OrderStatus.dibatalkan,
-  OrderStatus.diproses,
-  OrderStatus.selesai,
-  OrderStatus.pending,
-  OrderStatus.selesai,
-  OrderStatus.diproses,
-  OrderStatus.selesai,
-  OrderStatus.dibatalkan,
-  OrderStatus.selesai,
-  OrderStatus.diproses,
-  OrderStatus.pending,
-  OrderStatus.selesai,
-  OrderStatus.selesai,
-  OrderStatus.diproses,
-  OrderStatus.dibatalkan,
-  OrderStatus.selesai,
-  OrderStatus.pending,
-  OrderStatus.diproses,
-  OrderStatus.selesai,
-  OrderStatus.selesai,
-  OrderStatus.dibatalkan,
-  OrderStatus.diproses,
-  OrderStatus.pending,
-  OrderStatus.selesai,
-  OrderStatus.selesai,
+  OrderStatus.selesai, OrderStatus.selesai, OrderStatus.diproses, OrderStatus.pending, OrderStatus.selesai,
+  OrderStatus.dibatalkan, OrderStatus.diproses, OrderStatus.selesai, OrderStatus.pending, OrderStatus.selesai,
+  OrderStatus.diproses, OrderStatus.selesai, OrderStatus.dibatalkan, OrderStatus.selesai, OrderStatus.diproses,
+  OrderStatus.pending, OrderStatus.selesai, OrderStatus.selesai, OrderStatus.diproses, OrderStatus.dibatalkan,
+  OrderStatus.selesai, OrderStatus.pending, OrderStatus.diproses, OrderStatus.selesai, OrderStatus.selesai,
+  OrderStatus.dibatalkan, OrderStatus.diproses, OrderStatus.pending, OrderStatus.selesai, OrderStatus.selesai,
 ];
 
+function loadLegacy() {
+  const p = path.join(process.cwd(), 'prisma', 'owner-legacy-seed.parsed.json');
+  if (!fs.existsSync(p)) return { products: [], orders: [], staff: [], finance: [] };
+  return JSON.parse(fs.readFileSync(p, 'utf8'));
+}
 async function main() {
-  const adminEmail = (
-    process.env.ADMIN_SEED_EMAIL || 'admin@ratis.id'
-  ).toLowerCase();
+  const adminEmail = (process.env.ADMIN_SEED_EMAIL || 'admin@ratis.id').toLowerCase();
   const adminPass = process.env.ADMIN_SEED_PASSWORD || 'Admin123!';
   const passwordHash = await bcrypt.hash(adminPass, 10);
   const defaultHash = await bcrypt.hash('Password123!', 10);
+  const legacy = loadLegacy();
 
   const admin = await prisma.user.upsert({
     where: { email: adminEmail },
-    update: {
-      name: 'Admin Ratis',
-      role: UserRole.ADMIN,
-      isActive: true,
-      passwordHash,
-    },
-    create: {
-      email: adminEmail,
-      name: 'Admin Ratis',
-      role: UserRole.ADMIN,
-      isActive: true,
-      passwordHash,
-    },
+    update: { name: 'Admin Ratis', role: UserRole.ADMIN, isActive: true, passwordHash },
+    create: { email: adminEmail, name: 'Admin Ratis', role: UserRole.ADMIN, isActive: true, passwordHash },
   });
 
   const categories: Record<string, { id: string; createdAt: Date }> = {};
@@ -320,409 +115,187 @@ async function main() {
     categories[category.slug] = saved;
   }
 
-  const shops: Record<
-    string,
-    { shop: { id: string; name: string }; owner: { id: string; name: string } }
-  > = {};
-
+  const shops: Record<string, { shop: any; owner: any }> = {};
   for (const def of ownerDefs) {
     const owner = await prisma.user.upsert({
       where: { email: def.email },
-      update: {
-        name: def.ownerName,
-        role: UserRole.OWNER,
-        isActive: true,
-        passwordHash: defaultHash,
-      },
-      create: {
-        email: def.email,
-        name: def.ownerName,
-        role: UserRole.OWNER,
-        isActive: true,
-        passwordHash: defaultHash,
-      },
+      update: { name: def.ownerName, role: UserRole.OWNER, isActive: true, passwordHash: defaultHash },
+      create: { email: def.email, name: def.ownerName, role: UserRole.OWNER, isActive: true, passwordHash: defaultHash },
     });
-
     const verified = def.status !== ShopStatus.pending;
     const shop = await prisma.shop.upsert({
       where: { ownerId: owner.id },
-      update: {
-        name: def.shopName,
-        slug: def.slug,
-        description: def.description,
-        phone: def.phone,
-        address: def.address,
-        nib: def.nib,
-        status: def.status,
-        statusReason: def.statusReason,
-        verifiedById: verified ? admin.id : null,
-        verifiedAt: verified ? def.createdAt : null,
-        createdAt: def.createdAt,
-      },
-      create: {
-        ownerId: owner.id,
-        name: def.shopName,
-        slug: def.slug,
-        description: def.description,
-        phone: def.phone,
-        address: def.address,
-        nib: def.nib,
-        status: def.status,
-        statusReason: def.statusReason,
-        verifiedById: verified ? admin.id : null,
-        verifiedAt: verified ? def.createdAt : null,
-        createdAt: def.createdAt,
-      },
+      update: { name: def.shopName, slug: def.slug, description: def.description, phone: def.phone, address: def.address, nib: def.nib, status: def.status, statusReason: def.statusReason, verifiedById: verified ? admin.id : null, verifiedAt: verified ? def.createdAt : null, createdAt: def.createdAt },
+      create: { ownerId: owner.id, name: def.shopName, slug: def.slug, description: def.description, phone: def.phone, address: def.address, nib: def.nib, status: def.status, statusReason: def.statusReason, verifiedById: verified ? admin.id : null, verifiedAt: verified ? def.createdAt : null, createdAt: def.createdAt },
     });
     shops[def.slug] = { shop, owner };
 
-    const historyCount = await prisma.shopStatusHistory.count({
-      where: { shopId: shop.id },
-    });
+    const historyCount = await prisma.shopStatusHistory.count({ where: { shopId: shop.id } });
     if (historyCount === 0) {
-      await prisma.shopStatusHistory.create({
-        data: {
-          shopId: shop.id,
-          fromStatus: null,
-          toStatus: ShopStatus.pending,
-          reason: null,
-          changedById: null,
-          createdAt: def.createdAt,
-        },
-      });
+      await prisma.shopStatusHistory.create({ data: { shopId: shop.id, fromStatus: null, toStatus: ShopStatus.pending, reason: null, changedById: null, createdAt: def.createdAt } });
       if (def.status !== ShopStatus.pending) {
-        await prisma.shopStatusHistory.create({
-          data: {
-            shopId: shop.id,
-            fromStatus: ShopStatus.pending,
-            toStatus: def.status,
-            reason: def.statusReason,
-            changedById: admin.id,
-            createdAt: addMinutes(def.createdAt, 60 * 24),
-          },
-        });
+        await prisma.shopStatusHistory.create({ data: { shopId: shop.id, fromStatus: ShopStatus.pending, toStatus: def.status, reason: def.statusReason, changedById: admin.id, createdAt: addMinutes(def.createdAt, 60 * 24) } });
       }
     }
   }
 
   for (const user of extraUsers) {
-    const staffShopId = user.shopSlug
-      ? shops[user.shopSlug]?.shop.id
-      : null;
+    const staffShopId = user.shopSlug ? shops[user.shopSlug]?.shop.id : null;
     await prisma.user.upsert({
       where: { email: user.email },
-      update: {
-        name: user.name,
-        role: user.role,
-        isActive: true,
-        passwordHash: defaultHash,
-        staffShopId,
-      },
-      create: {
-        email: user.email,
-        name: user.name,
-        role: user.role,
-        isActive: true,
-        passwordHash: defaultHash,
-        staffShopId,
-      },
+      update: { name: user.name, role: user.role, isActive: true, passwordHash: defaultHash, staffShop: staffShopId ? { connect: { id: staffShopId } } : { disconnect: true } },
+      create: { email: user.email, name: user.name, role: user.role, isActive: true, passwordHash: defaultHash, ...(staffShopId ? { staffShop: { connect: { id: staffShopId } } } : {}) },
     });
   }
-
-  const productsByShop: Record<
-    string,
-    { id: string; name: string; price: number }[]
-  > = {};
-
+  const productsByShop: Record<string, { id: string; name: string; price: number }[]> = {};
   for (const def of productDefs) {
-    const shop = shops[def.shopSlug]?.shop;
-    const category = categories[def.categorySlug];
-    if (!shop || !category) continue;
-
-    const existing = await prisma.product.findFirst({
-      where: { shopId: shop.id, name: def.name },
-    });
+    const shop = shops[def.shopSlug]?.shop; const category = categories[def.categorySlug]; if (!shop || !category) continue;
+    const existing = await prisma.product.findFirst({ where: { shopId: shop.id, name: def.name } });
     const product = existing
-      ? await prisma.product.update({
-          where: { id: existing.id },
-          data: {
-            categoryId: category.id,
-            price: def.price,
-            stock: def.stock,
-            isActive: true,
-            detail: 'per item',
-            stockUnit: 'pcs',
-            minStock: 5,
-            etalaseStatus: 'aktif',
-          },
-        })
-      : await prisma.product.create({
-          data: {
-            shopId: shop.id,
-            categoryId: category.id,
-            name: def.name,
-            price: def.price,
-            stock: def.stock,
-            isActive: true,
-            detail: 'per item',
-            stockUnit: 'pcs',
-            minStock: 5,
-            etalaseStatus: 'aktif',
-          },
-        });
-
-    productsByShop[def.shopSlug] ??= [];
-    productsByShop[def.shopSlug].push({
-      id: product.id,
-      name: product.name,
-      price: product.price,
-    });
+      ? await prisma.product.update({ where: { id: existing.id }, data: { categoryId: category.id, price: def.price, stock: def.stock, isActive: true, detail: 'per item', stockUnit: 'pcs', minStock: 5, etalaseStatus: ProductEtalaseStatus.aktif } })
+      : await prisma.product.create({ data: { shopId: shop.id, categoryId: category.id, name: def.name, price: def.price, stock: def.stock, isActive: true, detail: 'per item', stockUnit: 'pcs', minStock: 5, etalaseStatus: ProductEtalaseStatus.aktif } });
+    productsByShop[def.shopSlug] ??= []; productsByShop[def.shopSlug].push({ id: product.id, name: product.name, price: product.price });
   }
 
-  const oldOrders = await prisma.order.findMany({
-    where: { code: { startsWith: 'ORD-' } },
-    select: { id: true },
-  });
+  // --- Legacy owner data for owner.aktif1 (real data in DB, UI reads via API) ---
+  const legacyOwner = await prisma.user.findUnique({ where: { email: 'owner.aktif1@ratis.id' } });
+  const legacyShop = legacyOwner ? await prisma.shop.findUnique({ where: { ownerId: legacyOwner.id } }) : null;
+  if (legacyOwner && legacyShop) {
+    for (const catName of ['Kue Basah & Tradisional', 'Pastry & Roti', 'Hampers & Paket']) {
+      const slug = slugify(catName);
+      const saved = await prisma.category.upsert({ where: { slug }, update: { name: catName, isActive: true }, create: { name: catName, slug, isActive: true } });
+      categories[slug] = saved;
+    }
+
+    for (const p of legacy.products || []) {
+      const catSlug = slugify(p.category || 'makanan');
+      const cat = categories[catSlug] || categories['makanan'];
+      const existing = await prisma.product.findFirst({ where: { shopId: legacyShop.id, name: p.name } });
+      const data: any = {
+        categoryId: cat.id, name: p.name, sku: p.sku || null, description: p.description || null, price: Number(p.price || 0),
+        detail: p.detail || 'per item', stock: Number(p.stock || 0), stockUnit: p.stockUnit || 'pcs', minStock: Number(p.minStock || 0),
+        sold: Number(p.sold || 0), etalaseStatus: mapEtalase(p.etalase), isActive: p.etalase !== 'nonaktif', favorite: !!p.favorite, seasonal: !!p.seasonal,
+      };
+      if (existing) await prisma.product.update({ where: { id: existing.id }, data });
+      else await prisma.product.create({ data: { shopId: legacyShop.id, ...data } });
+    }
+
+    for (const s of legacy.staff || []) {
+      const email = String(s.email || '').toLowerCase();
+      const existing = await prisma.user.findUnique({ where: { email } });
+      const data: any = {
+        name: s.name, role: UserRole.STAFF, isActive: s.status !== 'Nonaktif', passwordHash: defaultHash,
+        phone: s.phone || null, avatarColor: s.avatarColor || null, staffRole: s.role || null,
+        staffLastActiveDevice: s.lastActiveDevice || null,
+      };
+      if (existing) await prisma.user.update({ where: { email }, data: { ...data, staffShop: { connect: { id: legacyShop.id } } } });
+      else await prisma.user.create({ data: { email, ...data, staffShop: { connect: { id: legacyShop.id } } } });
+    }
+    const legacyProducts = await prisma.product.findMany({ where: { shopId: legacyShop.id }, select: { id: true, name: true, price: true, stock: true } });
+    const prodByName = new Map(legacyProducts.map((p) => [p.name.toLowerCase().trim(), p]));
+
+    for (const o of legacy.orders || []) {
+      const code = String(o.code);
+      const existingOrder = await prisma.order.findUnique({ where: { code } });
+      if (existingOrder) {
+        await prisma.orderItem.deleteMany({ where: { orderId: existingOrder.id } });
+        await prisma.orderStatusHistory.deleteMany({ where: { orderId: existingOrder.id } });
+      }
+      const status = mapOrderStatus(o.status);
+      const createdAt = o.createdAt ? new Date(o.createdAt) : new Date();
+      const order = await prisma.order.upsert({
+        where: { code },
+        update: {
+          shopId: legacyShop.id, customerId: null, customerName: o.customerName || 'Pelanggan', customerPhone: o.customerPhone || null,
+          fulfillment: o.fulfillment || 'ambil', address: o.address || null, note: o.note || null, paymentMethod: o.paymentMethod || 'Tunai',
+          paymentStatus: mapPaymentStatus(o.paymentStatus), total: Number(o.total || 0), status, cancelReason: o.cancelReason || null, source: 'legacy-seed', createdAt,
+        },
+        create: {
+          code, shopId: legacyShop.id, customerId: null, customerName: o.customerName || 'Pelanggan', customerPhone: o.customerPhone || null,
+          fulfillment: o.fulfillment || 'ambil', address: o.address || null, note: o.note || null, paymentMethod: o.paymentMethod || 'Tunai',
+          paymentStatus: mapPaymentStatus(o.paymentStatus), total: Number(o.total || 0), status, cancelReason: o.cancelReason || null, source: 'legacy-seed', createdAt,
+        },
+      });
+      const items = (o.items || []).map((it: any) => {
+        const p = prodByName.get(String(it.name).toLowerCase().trim());
+        return { orderId: order.id, productId: p?.id ?? null, productName: it.name, quantity: Number(it.qty || 1), unitPrice: Number(it.unitPrice || 0), note: it.note || null };
+      });
+      if (items.length) await prisma.orderItem.createMany({ data: items });
+      const hist: any[] = [{ orderId: order.id, fromStatus: null, toStatus: OrderStatus.pending, note: 'Pesanan dibuat.', createdAt }];
+      if (status === OrderStatus.diproses || status === OrderStatus.selesai || (OrderStatus as any).siap === status) hist.push({ orderId: order.id, fromStatus: OrderStatus.pending, toStatus: status === OrderStatus.selesai ? OrderStatus.diproses : status, note: 'Status diperbarui.', createdAt: addMinutes(createdAt, 30) });
+      if (status === OrderStatus.selesai) hist.push({ orderId: order.id, fromStatus: OrderStatus.diproses, toStatus: OrderStatus.selesai, note: 'Pesanan selesai.', createdAt: addMinutes(createdAt, 90) });
+      if (status === OrderStatus.dibatalkan) hist.push({ orderId: order.id, fromStatus: OrderStatus.pending, toStatus: OrderStatus.dibatalkan, note: o.cancelReason || 'Pesanan dibatalkan.', createdAt: addMinutes(createdAt, 20) });
+      await prisma.orderStatusHistory.createMany({ data: hist });
+    }
+
+    for (const f of legacy.finance || []) {
+      const ref = String(f.reference || `#LEG-${f.id}`);
+      const existing = await prisma.financeTransaction.findFirst({ where: { shopId: legacyShop.id, reference: ref } });
+      const data: any = {
+        shopId: legacyShop.id, type: mapFinanceType(f.type), source: mapFinanceSource(f.source), reference: ref,
+        title: f.title || 'Transaksi', detail: f.detail || null, vendor: f.vendor || null, invoiceNumber: f.invoiceNumber || null,
+        amount: Number(f.amount || 0), categoryId: f.categoryId || null, paymentMethod: mapFinanceMethod(f.paymentMethodId || f.paymentMethod),
+        paymentLabel: f.paymentMethod || null, date: f.date ? new Date(f.date) : new Date(), timeLabel: f.time || null, attachmentUrl: f.attachmentUrl || null, createdById: legacyOwner.id,
+      };
+      if (existing) await prisma.financeTransaction.update({ where: { id: existing.id }, data });
+      else await prisma.financeTransaction.create({ data });
+    }
+  }
+  // Existing non-legacy order seed for other shops
+  const oldOrders = await prisma.order.findMany({ where: { code: { startsWith: 'ORD-' } }, select: { id: true } });
   if (oldOrders.length > 0) {
     const oldIds = oldOrders.map((order) => order.id);
     await prisma.orderItem.deleteMany({ where: { orderId: { in: oldIds } } });
-    await prisma.orderStatusHistory.deleteMany({
-      where: { orderId: { in: oldIds } },
-    });
+    await prisma.orderStatusHistory.deleteMany({ where: { orderId: { in: oldIds } } });
     await prisma.order.deleteMany({ where: { id: { in: oldIds } } });
   }
 
-  const activeShops = [
-    'kopi-nusantara-lestari',
-    'batik-sekar-wangi',
-    'keripik-tempe-mbok-nem',
-  ];
-  const customers = await prisma.user.findMany({
-    where: { role: UserRole.CUSTOMER },
-    orderBy: { email: 'asc' },
-  });
+  const activeShops = ['kopi-nusantara-lestari', 'batik-sekar-wangi', 'keripik-tempe-mbok-nem'];
+  const customers = await prisma.user.findMany({ where: { role: UserRole.CUSTOMER }, orderBy: { email: 'asc' } });
 
   for (let index = 1; index <= 30; index += 1) {
     const shopSlug = activeShops[(index - 1) % activeShops.length];
-    const shop = shops[shopSlug]?.shop;
-    if (!shop || customers.length === 0) continue;
-
+    const shop = shops[shopSlug]?.shop; if (!shop || customers.length === 0) continue;
     const shopProducts = productsByShop[shopSlug] ?? [];
     const customer = customers[(index - 1) % customers.length];
     const status = orderStatusPattern[(index - 1) % orderStatusPattern.length];
     const createdAt = daysAgo(index % 14, 8 + (index % 10), (index * 13) % 60);
     const code = `#ORD-${String(index).padStart(4, '0')}`;
-
-    const itemCount = 1 + (index % Math.min(3, shopProducts.length));
-    const picked = Array.from({ length: itemCount }, (_, offset) => {
-      return shopProducts[(index + offset) % shopProducts.length];
-    }).filter(
-      (product, offset, list) =>
-        list.findIndex((item) => item.id === product.id) === offset,
-    );
-
-    const items = picked.map((product, offset) => ({
-      productName: product.name,
-      quantity: 1 + ((index + offset) % 3),
-      unitPrice: product.price,
-    }));
-    const total = items.reduce(
-      (sum, item) => sum + item.quantity * item.unitPrice,
-      0,
-    );
-
+    const itemCount = 1 + (index % Math.min(3, Math.max(shopProducts.length, 1)));
+    const picked = Array.from({ length: itemCount }, (_, offset) => shopProducts[(index + offset) % Math.max(shopProducts.length, 1)]).filter((p, o, l) => p && l.findIndex((x) => x.id === p.id) === o);
+    const items = picked.map((product, offset) => ({ productName: product.name, quantity: 1 + ((index + offset) % 3), unitPrice: product.price, productId: product.id }));
+    const total = items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
     const existingOrder = await prisma.order.findUnique({ where: { code } });
-    if (existingOrder) {
-      await prisma.orderItem.deleteMany({
-        where: { orderId: existingOrder.id },
-      });
-      await prisma.orderStatusHistory.deleteMany({
-        where: { orderId: existingOrder.id },
-      });
-    }
-
+    if (existingOrder) { await prisma.orderItem.deleteMany({ where: { orderId: existingOrder.id } }); await prisma.orderStatusHistory.deleteMany({ where: { orderId: existingOrder.id } }); }
     const order = await prisma.order.upsert({
       where: { code },
-      update: {
-        shopId: shop.id,
-        customerId: customer.id,
-        customerName: customer.name,
-        customerPhone: null,
-        fulfillment: 'ambil',
-        paymentMethod: 'Transfer Bank',
-        paymentStatus: status === OrderStatus.selesai ? 'lunas' : status === OrderStatus.dibatalkan ? 'batal' : 'belum',
-        source: 'storefront',
-        total,
-        status,
-        createdAt,
-      },
-      create: {
-        code,
-        shopId: shop.id,
-        customerId: customer.id,
-        customerName: customer.name,
-        customerPhone: null,
-        fulfillment: 'ambil',
-        paymentMethod: 'Transfer Bank',
-        paymentStatus: status === OrderStatus.selesai ? 'lunas' : status === OrderStatus.dibatalkan ? 'batal' : 'belum',
-        source: 'storefront',
-        total,
-        status,
-        createdAt,
-      },
+      update: { shopId: shop.id, customerId: customer.id, customerName: customer.name, customerPhone: null, fulfillment: 'ambil', paymentMethod: 'Transfer Bank', paymentStatus: status === OrderStatus.selesai ? 'lunas' : status === OrderStatus.dibatalkan ? 'batal' : 'belum', source: 'storefront', total, status, createdAt },
+      create: { code, shopId: shop.id, customerId: customer.id, customerName: customer.name, customerPhone: null, fulfillment: 'ambil', paymentMethod: 'Transfer Bank', paymentStatus: status === OrderStatus.selesai ? 'lunas' : status === OrderStatus.dibatalkan ? 'batal' : 'belum', source: 'storefront', total, status, createdAt },
     });
-
-    if (items.length > 0) {
-      await prisma.orderItem.createMany({
-        data: items.map((item) => ({
-          orderId: order.id,
-          productId: picked.find((p) => p.name === item.productName)?.id ?? null,
-          ...item,
-        })),
-      });
-    }
-
-    const histories: {
-      fromStatus: OrderStatus | null;
-      toStatus: OrderStatus;
-      note: string;
-      createdAt: Date;
-    }[] = [
-      {
-        fromStatus: null,
-        toStatus: OrderStatus.pending,
-        note: 'Pesanan dibuat oleh pelanggan.',
-        createdAt,
-      },
-    ];
-
-    if (status === OrderStatus.dibatalkan) {
-      histories.push({
-        fromStatus: OrderStatus.pending,
-        toStatus: OrderStatus.dibatalkan,
-        note: 'Pesanan dibatalkan sebelum diproses oleh toko.',
-        createdAt: addMinutes(createdAt, 35),
-      });
-    } else if (status === OrderStatus.diproses || status === OrderStatus.selesai) {
-      histories.push({
-        fromStatus: OrderStatus.pending,
-        toStatus: OrderStatus.diproses,
-        note: 'Pesanan dikonfirmasi dan mulai diproses oleh toko.',
-        createdAt: addMinutes(createdAt, 30),
-      });
-      if (status === OrderStatus.selesai) {
-        histories.push({
-          fromStatus: OrderStatus.diproses,
-          toStatus: OrderStatus.selesai,
-          note: 'Pesanan selesai dan diterima pelanggan.',
-          createdAt: addMinutes(createdAt, 120),
-        });
-      }
-    }
-
-    await prisma.orderStatusHistory.createMany({
-      data: histories.map((history) => ({
-        orderId: order.id,
-        ...history,
-      })),
-    });
+    if (items.length > 0) await prisma.orderItem.createMany({ data: items.map((item) => ({ orderId: order.id, productId: item.productId, productName: item.productName, quantity: item.quantity, unitPrice: item.unitPrice })) });
+    const histories: any[] = [{ fromStatus: null, toStatus: OrderStatus.pending, note: 'Pesanan dibuat oleh pelanggan.', createdAt }];
+    if (status === OrderStatus.dibatalkan) histories.push({ fromStatus: OrderStatus.pending, toStatus: OrderStatus.dibatalkan, note: 'Pesanan dibatalkan sebelum diproses oleh toko.', createdAt: addMinutes(createdAt, 35) });
+    else if (status === OrderStatus.diproses || status === OrderStatus.selesai) { histories.push({ fromStatus: OrderStatus.pending, toStatus: OrderStatus.diproses, note: 'Pesanan dikonfirmasi dan mulai diproses oleh toko.', createdAt: addMinutes(createdAt, 30) }); if (status === OrderStatus.selesai) histories.push({ fromStatus: OrderStatus.diproses, toStatus: OrderStatus.selesai, note: 'Pesanan selesai dan diterima pelanggan.', createdAt: addMinutes(createdAt, 120) }); }
+    await prisma.orderStatusHistory.createMany({ data: histories.map((h) => ({ orderId: order.id, ...h })) });
   }
-
   const now = new Date();
-
   for (const category of Object.values(categories)) {
-    const existingLog = await prisma.adminLog.count({
-      where: { targetType: 'CATEGORY', targetId: category.id },
-    });
-    if (existingLog === 0) {
-      await prisma.adminLog.create({
-        data: {
-          adminId: admin.id,
-          action: AdminAction.CREATE_CATEGORY,
-          targetType: 'CATEGORY',
-          targetId: category.id,
-          createdAt: category.createdAt,
-        },
-      });
-    }
+    const existingLog = await prisma.adminLog.count({ where: { targetType: 'CATEGORY', targetId: category.id } });
+    if (existingLog === 0) await prisma.adminLog.create({ data: { adminId: admin.id, action: AdminAction.CREATE_CATEGORY, targetType: 'CATEGORY', targetId: category.id, createdAt: category.createdAt } });
   }
-
   for (const def of ownerDefs) {
-    const shop = shops[def.slug]?.shop;
-    if (!shop) continue;
-    const existingLog = await prisma.adminLog.count({
-      where: { targetType: 'SHOP', targetId: shop.id },
-    });
-    if (existingLog > 0) continue;
-
-    const logs: {
-      action: AdminAction;
-      reason: string | null;
-      createdAt: Date;
-    }[] = [];
-
-    if (def.status === ShopStatus.aktif) {
-      logs.push({
-        action: AdminAction.APPROVE_SHOP,
-        reason: null,
-        createdAt: addMinutes(def.createdAt, 60 * 24),
-      });
-    } else if (def.status === ShopStatus.ditolak) {
-      logs.push({
-        action: AdminAction.REJECT_SHOP,
-        reason: def.statusReason,
-        createdAt: addMinutes(def.createdAt, 60 * 24),
-      });
-    } else if (def.status === ShopStatus.nonaktif) {
-      logs.push(
-        {
-          action: AdminAction.APPROVE_SHOP,
-          reason: null,
-          createdAt: addMinutes(def.createdAt, 60 * 24),
-        },
-        {
-          action: AdminAction.DEACTIVATE_SHOP,
-          reason: def.statusReason,
-          createdAt: addMinutes(def.createdAt, 60 * 24 * 10),
-        },
-      );
-    }
-
-    if (logs.length > 0) {
-      await prisma.adminLog.createMany({
-        data: logs.map((log) => ({
-          adminId: admin.id,
-          targetType: 'SHOP',
-          targetId: shop.id,
-          ...log,
-        })),
-      });
-    }
+    const shop = shops[def.slug]?.shop; if (!shop) continue;
+    const existingLog = await prisma.adminLog.count({ where: { targetType: 'SHOP', targetId: shop.id } }); if (existingLog > 0) continue;
+    const logs: any[] = [];
+    if (def.status === ShopStatus.aktif) logs.push({ action: AdminAction.APPROVE_SHOP, reason: null, createdAt: addMinutes(def.createdAt, 60 * 24) });
+    else if (def.status === ShopStatus.ditolak) logs.push({ action: AdminAction.REJECT_SHOP, reason: def.statusReason, createdAt: addMinutes(def.createdAt, 60 * 24) });
+    else if (def.status === ShopStatus.nonaktif) logs.push({ action: AdminAction.APPROVE_SHOP, reason: null, createdAt: addMinutes(def.createdAt, 60 * 24) }, { action: AdminAction.DEACTIVATE_SHOP, reason: def.statusReason, createdAt: addMinutes(def.createdAt, 60 * 24 * 10) });
+    if (logs.length > 0) await prisma.adminLog.createMany({ data: logs.map((log) => ({ adminId: admin.id, targetType: 'SHOP', targetId: shop.id, ...log })) });
   }
+  const loginLog = await prisma.adminLog.count({ where: { action: AdminAction.LOGIN } });
+  if (loginLog === 0) await prisma.adminLog.create({ data: { adminId: admin.id, action: AdminAction.LOGIN, targetType: 'USER', targetId: admin.id, createdAt: addMinutes(now, -45) } });
 
-  const loginLog = await prisma.adminLog.count({
-    where: { action: AdminAction.LOGIN },
-  });
-  if (loginLog === 0) {
-    await prisma.adminLog.create({
-      data: {
-        adminId: admin.id,
-        action: AdminAction.LOGIN,
-        targetType: 'USER',
-        targetId: admin.id,
-        createdAt: addMinutes(now, -45),
-      },
-    });
-  }
-
-  console.log('Seed selesai:', { admin: adminEmail });
+  console.log('Seed selesai:', { admin: adminEmail, legacyOwner: legacyOwner?.email, legacyProducts: legacy.products?.length || 0, legacyOrders: legacy.orders?.length || 0, legacyFinance: legacy.finance?.length || 0, legacyStaff: legacy.staff?.length || 0 });
 }
 
-main()
-  .catch((error) => {
-    console.error(error);
-    process.exit(1);
-  })
-  .finally(async () => {
-    await prisma.$disconnect();
-  });
+main().catch((e) => { console.error(e); process.exit(1); }).finally(async () => { await prisma.$disconnect(); });
