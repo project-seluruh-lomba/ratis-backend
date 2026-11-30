@@ -1,4 +1,4 @@
-﻿import {
+import {
   ConflictException,
   ForbiddenException,
   Injectable,
@@ -23,36 +23,41 @@ export class AuthService {
 
   async login(dto: LoginDto) {
     const email = dto.email.trim().toLowerCase();
-    const user = await this.prisma.user.findUnique({ where: { email } });
+    const user = await this.prisma.user.findUnique({ where: { email }, include: { ownedShop: true } });
     const invalid = new UnauthorizedException('Email atau password salah');
     if (!user) throw invalid;
     const ok = await bcrypt.compare(dto.password, user.passwordHash);
     if (!ok) throw invalid;
     if (!user.isActive) throw new ForbiddenException('Akun dinonaktifkan');
 
-    const accessToken = await this.jwt.signAsync({
-      sub: user.id,
-      role: user.role,
-    });
+    if (user.role !== UserRole.ADMIN && user.role !== UserRole.OWNER) {
+      throw new ForbiddenException('Role ini belum didukung untuk login web');
+    }
+    if (user.role === UserRole.OWNER && user.ownedShop?.status === ShopStatus.nonaktif) {
+      throw new ForbiddenException('Akun Anda dinonaktifkan. Hubungi admin Ratis untuk memulihkan akses.');
+    }
+
+    const accessToken = await this.jwt.signAsync({ sub: user.id, role: user.role });
     if (user.role === UserRole.ADMIN) {
       await this.adminLog
-        .record({
-          adminId: user.id,
-          action: 'LOGIN',
-          targetType: 'USER',
-          targetId: user.id,
-        })
+        .record({ adminId: user.id, action: 'LOGIN', targetType: 'USER', targetId: user.id })
         .catch(() => undefined);
     }
 
     return {
       accessToken,
-      user: {
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        role: user.role,
-      },
+      user: { id: user.id, name: user.name, email: user.email, role: user.role },
+      ...(user.role === UserRole.OWNER && user.ownedShop
+        ? {
+            shop: {
+              id: user.ownedShop.id,
+              name: user.ownedShop.name,
+              slug: user.ownedShop.slug,
+              status: user.ownedShop.status,
+              statusReason: user.ownedShop.statusReason,
+            },
+          }
+        : {}),
     };
   }
 
@@ -62,9 +67,7 @@ export class AuthService {
     if (existing) throw new ConflictException('Email sudah terdaftar');
 
     const passwordHash = await bcrypt.hash(dto.password, 10);
-    const slug = await this.uniqueShopSlug(
-      slugify(dto.shopName) || 'umkm-ratis',
-    );
+    const slug = await this.uniqueShopSlug(slugify(dto.shopName) || 'umkm-ratis');
 
     let created: {
       user: { id: string; name: string; email: string; role: UserRole };
@@ -73,12 +76,7 @@ export class AuthService {
     try {
       created = await this.prisma.$transaction(async (tx) => {
         const user = await tx.user.create({
-          data: {
-            name: dto.name.trim(),
-            email,
-            passwordHash,
-            role: UserRole.OWNER,
-          },
+          data: { name: dto.name.trim(), email, passwordHash, role: UserRole.OWNER, phone: dto.phone.trim() },
           select: { id: true, name: true, email: true, role: true },
         });
         const shop = await tx.shop.create({
@@ -88,17 +86,13 @@ export class AuthService {
             slug,
             description: dto.description.trim(),
             phone: dto.phone.trim(),
+            email,
             address: dto.address.trim(),
             nib: dto.nib ?? null,
             photoUrl: dto.photoUrl?.trim() || null,
             status: ShopStatus.pending,
             statusHistories: {
-              create: {
-                fromStatus: null,
-                toStatus: ShopStatus.pending,
-                reason: 'Pendaftaran UMKM baru',
-                changedById: null,
-              },
+              create: { fromStatus: null, toStatus: ShopStatus.pending, reason: 'Pendaftaran UMKM baru', changedById: null },
             },
           },
           select: { id: true, name: true, slug: true, status: true },
@@ -106,25 +100,14 @@ export class AuthService {
         return { user, shop };
       });
     } catch (error) {
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2002'
-      ) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         throw new ConflictException('Email atau NIB sudah terdaftar');
       }
       throw error;
     }
 
-    const accessToken = await this.jwt.signAsync({
-      sub: created.user.id,
-      role: created.user.role,
-    });
-
-    return {
-      accessToken,
-      user: created.user,
-      shop: created.shop,
-    };
+    const accessToken = await this.jwt.signAsync({ sub: created.user.id, role: created.user.role });
+    return { accessToken, user: created.user, shop: created.shop };
   }
 
   private async uniqueShopSlug(base: string) {
@@ -138,7 +121,7 @@ export class AuthService {
   }
 
   async me(userId: string) {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, include: { ownedShop: true } });
     if (!user) throw new UnauthorizedException('Sesi tidak valid');
     if (!user.isActive) throw new ForbiddenException('Akun dinonaktifkan');
     return {
@@ -147,6 +130,9 @@ export class AuthService {
       email: user.email,
       role: user.role,
       isActive: user.isActive,
+      ...(user.role === UserRole.OWNER && user.ownedShop
+        ? { shop: { id: user.ownedShop.id, name: user.ownedShop.name, slug: user.ownedShop.slug, status: user.ownedShop.status } }
+        : {}),
     };
   }
 }

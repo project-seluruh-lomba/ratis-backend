@@ -450,6 +450,10 @@ async function main() {
             price: def.price,
             stock: def.stock,
             isActive: true,
+            detail: 'per item',
+            stockUnit: 'pcs',
+            minStock: 5,
+            etalaseStatus: 'aktif',
           },
         })
       : await prisma.product.create({
@@ -460,6 +464,10 @@ async function main() {
             price: def.price,
             stock: def.stock,
             isActive: true,
+            detail: 'per item',
+            stockUnit: 'pcs',
+            minStock: 5,
+            etalaseStatus: 'aktif',
           },
         });
 
@@ -538,6 +546,12 @@ async function main() {
       update: {
         shopId: shop.id,
         customerId: customer.id,
+        customerName: customer.name,
+        customerPhone: null,
+        fulfillment: 'ambil',
+        paymentMethod: 'Transfer Bank',
+        paymentStatus: status === OrderStatus.selesai ? 'lunas' : status === OrderStatus.dibatalkan ? 'batal' : 'belum',
+        source: 'storefront',
         total,
         status,
         createdAt,
@@ -546,6 +560,12 @@ async function main() {
         code,
         shopId: shop.id,
         customerId: customer.id,
+        customerName: customer.name,
+        customerPhone: null,
+        fulfillment: 'ambil',
+        paymentMethod: 'Transfer Bank',
+        paymentStatus: status === OrderStatus.selesai ? 'lunas' : status === OrderStatus.dibatalkan ? 'batal' : 'belum',
+        source: 'storefront',
         total,
         status,
         createdAt,
@@ -554,7 +574,11 @@ async function main() {
 
     if (items.length > 0) {
       await prisma.orderItem.createMany({
-        data: items.map((item) => ({ orderId: order.id, ...item })),
+        data: items.map((item) => ({
+          orderId: order.id,
+          productId: picked.find((p) => p.name === item.productName)?.id ?? null,
+          ...item,
+        })),
       });
     }
 
