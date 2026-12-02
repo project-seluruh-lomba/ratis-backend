@@ -10,6 +10,7 @@ import {
   FinancePaymentMethod,
   FinanceTransactionSource,
   FinanceTransactionType,
+  NotificationType,
   OrderStatus,
   Prisma,
   ProductEtalaseStatus,
@@ -21,6 +22,7 @@ import * as bcrypt from 'bcryptjs';
 import { PrismaService } from '../prisma/prisma.service';
 import { AdminLogService } from '../common/services/admin-log.service';
 import { getPagination, parseDateEndWib, parseDateStartWib, slugify } from '../common/utils/helpers';
+import { notifyLowStock, notifyShopUsers } from '../common/utils/notifications';
 import { RegisterOwnerDto } from '../auth/dto/register.dto';
 import { LoginDto } from '../auth/dto/login.dto';
 
@@ -43,9 +45,6 @@ export class OwnerService {
     if (!ok) throw invalid;
     if (!user.isActive) throw new ForbiddenException('Akun dinonaktifkan');
     if (user.role !== UserRole.OWNER) throw new ForbiddenException('Akun ini bukan pemilik UMKM');
-    if (user.ownedShop?.status === ShopStatus.nonaktif) {
-      throw new ForbiddenException('Akun Anda dinonaktifkan. Hubungi admin Ratis untuk memulihkan akses.');
-    }
     const accessToken = await this.jwt.signAsync({ sub: user.id, role: user.role });
     return { accessToken, user: this.mapUser(user), shop: user.ownedShop ? this.mapShop(user.ownedShop) : null };
   }
@@ -54,6 +53,7 @@ export class OwnerService {
     const email = dto.email.trim().toLowerCase();
     const existing = await this.prisma.user.findUnique({ where: { email } });
     if (existing) throw new ConflictException('Email sudah terdaftar');
+    if (dto.confirmPassword !== dto.password) throw new BadRequestException('Konfirmasi password tidak cocok');
     const passwordHash = await bcrypt.hash(dto.password, 10);
     const slug = await this.uniqueShopSlug(slugify(dto.shopName) || 'umkm-ratis');
     const nib = this.normalizeNib(dto.nib, null);
@@ -166,16 +166,24 @@ export class OwnerService {
     return { data: this.mapShop(updated) };
   }
 
+  async categories(ownerId: string) {
+    await this.getOwnedShop(ownerId);
+    const categories = await this.prisma.category.findMany({ where: { isActive: true }, orderBy: { name: 'asc' }, select: { id: true, name: true, slug: true, isActive: true } });
+    return { data: categories };
+  }
+
   async dashboard(ownerId: string, range: '7d' | '30d' = '7d') {
     const shop = await this.getOwnedShop(ownerId);
     const days = range === '30d' ? 30 : 7;
     const start = new Date(); start.setHours(0,0,0,0); start.setDate(start.getDate() - (days - 1));
-    const [orders, products, lowStock, revenueAgg, trendOrders] = await Promise.all([
+    const [orders, products, lowStock, revenueAgg, trendOrders, notifications, unreadCount] = await Promise.all([
       this.prisma.order.findMany({ where: { shopId: shop.id, status: { in: [OrderStatus.pending, OrderStatus.diproses] } }, orderBy: { createdAt: 'desc' }, take: 10, include: { items: true } }),
       this.prisma.product.findMany({ where: { shopId: shop.id }, orderBy: [{ sold: 'desc' }, { updatedAt: 'desc' }], take: 5 }),
       this.prisma.product.findMany({ where: { shopId: shop.id, isActive: true, stock: { lte: 5 } }, orderBy: [{ stock: 'asc' }, { updatedAt: 'desc' }], take: 8 }),
       this.prisma.order.aggregate({ where: { shopId: shop.id, status: OrderStatus.selesai, createdAt: { gte: start } }, _sum: { total: true }, _count: { _all: true } }),
       this.prisma.order.findMany({ where: { shopId: shop.id, status: OrderStatus.selesai, createdAt: { gte: start } }, select: { createdAt: true, total: true } }),
+      this.prisma.notification.findMany({ where: { shopId: shop.id, userId: ownerId }, orderBy: { createdAt: 'desc' }, take: 5 }),
+      this.prisma.notification.count({ where: { shopId: shop.id, userId: ownerId, isRead: false } }),
     ]);
     const trend = Array.from({ length: days }, (_, i) => {
       const d = new Date(start); d.setDate(start.getDate() + i);
@@ -191,7 +199,8 @@ export class OwnerService {
         topProducts: products.map((p, i) => ({ id: p.id, name: p.name, sold: p.sold, remaining: p.stock, unit: p.stockUnit, revenue: `Rp ${Math.round(p.price * p.sold / 1000)} rb`, rank: i + 1, visual: this.visualFor(p.categoryId, i) })),
         ordersNeedingAction: orders.map((o) => this.mapOrder(o)),
         lowStockItems: lowStock.map((p) => ({ id: p.id, name: p.name, category: p.categoryId, remaining: p.stock, minimum: p.minStock, unit: p.stockUnit, level: p.stock <= 0 || p.stock <= Math.max(1, Math.floor(p.minStock / 2)) ? 'kritis' : 'hampir' })),
-        notifications: this.buildNotifications(orders, lowStock),
+        notifications: notifications.map((item) => this.mapOwnerNotification(item)),
+        unreadCount,
       },
     };
   }
@@ -221,6 +230,7 @@ export class OwnerService {
 
   async createProduct(ownerId: string, dto: any) {
     const shop = await this.getOwnedShop(ownerId);
+    this.assertShopWritable(shop);
     const category = await this.resolveCategory(dto.categoryId, dto.category);
     const sku = dto.sku?.trim() || await this.generateSku(dto.name);
     const product = await this.prisma.product.create({
@@ -241,6 +251,7 @@ export class OwnerService {
 
   async updateProduct(ownerId: string, id: string, dto: any) {
     const shop = await this.getOwnedShop(ownerId);
+    this.assertShopWritable(shop);
     const existing = await this.prisma.product.findFirst({ where: { id, shopId: shop.id } });
     if (!existing) throw new NotFoundException('Produk tidak ditemukan');
     const category = dto.categoryId || dto.category ? await this.resolveCategory(dto.categoryId, dto.category) : null;
@@ -267,6 +278,7 @@ export class OwnerService {
 
   async adjustProductStock(ownerId: string, id: string, dto: any) {
     const shop = await this.getOwnedShop(ownerId);
+    this.assertShopWritable(shop);
     const amount = Math.max(1, Number(dto.amount ?? 0));
     const mode = dto.mode === 'kurangi' ? 'kurangi' : 'tambah';
     const delta = mode === 'kurangi' ? -amount : amount;
@@ -277,6 +289,7 @@ export class OwnerService {
       if (nextStock < 0) throw new BadRequestException('Stok tidak boleh negatif.');
       const updated = await tx.product.update({ where: { id: p.id }, data: { stock: nextStock }, include: { category: true } });
       await tx.stockMovement.create({ data: { shopId: shop.id, productId: p.id, type: mode === 'kurangi' ? StockMovementType.OUT : StockMovementType.IN, delta, stockBefore: p.stock, stockAfter: nextStock, reason: dto.reason?.trim() || (mode === 'kurangi' ? 'Koreksi stok' : 'Restock'), note: dto.note?.trim() || null, actorId: ownerId } });
+      await notifyLowStock(tx, { shopId: shop.id, productId: p.id, productName: p.name, stockBefore: p.stock, stockAfter: nextStock, minStock: p.minStock, unit: p.stockUnit });
       return updated;
     });
     return { data: this.mapProduct(result) };
@@ -284,10 +297,14 @@ export class OwnerService {
 
   async deleteProduct(ownerId: string, id: string) {
     const shop = await this.getOwnedShop(ownerId);
-    const p = await this.prisma.product.findFirst({ where: { id, shopId: shop.id }, include: { _count: { select: { orderItems: true } } } });
-    if (!p) throw new NotFoundException('Produk tidak ditemukan');
-    if (p._count.orderItems > 0) throw new ConflictException('Produk yang pernah dipesan tidak dapat dihapus.');
-    await this.prisma.product.delete({ where: { id } });
+    this.assertShopWritable(shop);
+    await this.prisma.$transaction(async (tx) => {
+      const p = await tx.product.findFirst({ where: { id, shopId: shop.id }, include: { _count: { select: { orderItems: true } } } });
+      if (!p) throw new NotFoundException('Produk tidak ditemukan');
+      if (p._count.orderItems > 0) throw new ConflictException('Produk yang pernah dipesan tidak dapat dihapus. Nonaktifkan produk sebagai gantinya.');
+      await tx.stockMovement.deleteMany({ where: { productId: p.id, shopId: shop.id } });
+      await tx.product.delete({ where: { id: p.id } });
+    });
     return { data: { id } };
   }
 
@@ -323,6 +340,7 @@ export class OwnerService {
 
   async createManualOrder(ownerId: string, dto: any) {
     const shop = await this.getOwnedShop(ownerId);
+    this.assertShopWritable(shop);
     const items = Array.isArray(dto.items) ? dto.items : [];
     if (items.length === 0) throw new BadRequestException('Pesanan minimal berisi satu produk.');
     const productIds = [...new Set(items.map((i: any) => String(i.productId)))];
@@ -351,7 +369,8 @@ export class OwnerService {
       for (const item of mapped) {
         await tx.product.update({ where: { id: item.productId! }, data: { stock: { decrement: item.quantity } } });
         const p = products.find((x) => x.id === item.productId)!;
-        await tx.stockMovement.create({ data: { shopId: shop.id, productId: item.productId!, type: StockMovementType.OUT, delta: -item.quantity, stockBefore: p.stock, stockAfter: p.stock - item.quantity, reason: `Pesanan ${code}`, actorId: ownerId } });
+        await tx.stockMovement.create({ data: { shopId: shop.id, productId: item.productId!, orderId: created.id, type: StockMovementType.OUT, delta: -item.quantity, stockBefore: p.stock, stockAfter: p.stock - item.quantity, reason: `Pesanan ${code}`, actorId: ownerId } });
+        await notifyLowStock(tx, { shopId: shop.id, productId: p.id, productName: p.name, stockBefore: p.stock, stockAfter: p.stock - item.quantity, minStock: p.minStock, unit: p.stockUnit });
       }
       return created;
     });
@@ -367,6 +386,10 @@ export class OwnerService {
       [OrderStatus.selesai]: [],
       [OrderStatus.dibatalkan]: [],
     };
+    const reason = dto.reason?.trim();
+    if (next === OrderStatus.dibatalkan && (!reason || reason.length < 10 || reason.length > 300)) {
+      throw new BadRequestException('Alasan pembatalan wajib 10 sampai 300 karakter.');
+    }
     const updated = await this.prisma.$transaction(async (tx) => {
       const order = await tx.order.findFirst({ where: { id, shopId: shop.id }, include: { items: true } });
       if (!order) throw new NotFoundException('Pesanan tidak ditemukan');
@@ -377,7 +400,7 @@ export class OwnerService {
           const p = await tx.product.findUnique({ where: { id: item.productId } });
           if (!p) continue;
           await tx.product.update({ where: { id: p.id }, data: { stock: { increment: item.quantity } } });
-          await tx.stockMovement.create({ data: { shopId: shop.id, productId: p.id, type: StockMovementType.IN, delta: item.quantity, stockBefore: p.stock, stockAfter: p.stock + item.quantity, reason: `Pembatalan ${order.code}`, note: dto.reason?.trim() || null, actorId: ownerId } });
+          await tx.stockMovement.create({ data: { shopId: shop.id, productId: p.id, orderId: order.id, type: StockMovementType.IN, delta: item.quantity, stockBefore: p.stock, stockAfter: p.stock + item.quantity, reason: `Pembatalan ${order.code}`, note: dto.reason?.trim() || null, actorId: ownerId } });
         }
       }
       if (next === OrderStatus.selesai) {
@@ -386,17 +409,29 @@ export class OwnerService {
           if (item.productId) await tx.product.update({ where: { id: item.productId }, data: { sold: { increment: item.quantity } } }).catch(() => undefined);
         }
       }
+      const now = new Date();
       return tx.order.update({
         where: { id: order.id },
         data: {
           status: next,
-          cancelReason: next === OrderStatus.dibatalkan ? dto.reason?.trim() || 'Dibatalkan' : order.cancelReason,
+          cancelReason: next === OrderStatus.dibatalkan ? reason : order.cancelReason,
           paymentStatus: next === OrderStatus.dibatalkan ? 'batal' : next === OrderStatus.selesai ? 'lunas' : order.paymentStatus,
+          completedAt: next === OrderStatus.selesai ? now : order.completedAt,
+          cancelledAt: next === OrderStatus.dibatalkan ? now : order.cancelledAt,
           statusHistories: { create: { fromStatus: order.status, toStatus: next, note: dto.reason?.trim() || dto.note?.trim() || null, changedById: ownerId } },
         },
         include: { items: true, statusHistories: { orderBy: { createdAt: 'asc' }, include: { changedBy: { select: { id: true, name: true } } } } },
       });
     });
+    if (next === OrderStatus.dibatalkan) {
+      await notifyShopUsers(this.prisma, {
+        shopId: shop.id,
+        type: NotificationType.order_cancelled,
+        title: 'Pesanan dibatalkan',
+        message: `${updated.code} dibatalkan. Alasan: ${reason}`,
+        data: { orderId: updated.id, orderCode: updated.code, source: 'auto' },
+      });
+    }
     return { data: this.mapOrder(updated, true) };
   }
 
@@ -428,14 +463,29 @@ export class OwnerService {
     return { data: items.map((x) => this.mapFinance(x)), meta: { page, limit, total }, summary: { income, expense, profit: income - expense, manualCount: all.filter((x) => x.source === 'manual').length, allocation } };
   }
 
+  async getFinanceSummary(ownerId: string, query: any) {
+    const shop = await this.getOwnedShop(ownerId);
+    const from = parseDateStartWib(query.from);
+    const to = parseDateEndWib(query.to);
+    const all = await this.prisma.financeTransaction.findMany({
+      where: { shopId: shop.id, ...(from || to ? { date: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}) },
+      select: { type: true, amount: true, categoryId: true, source: true },
+    });
+    const income = all.filter((x) => x.type === 'income').reduce((s, x) => s + x.amount, 0);
+    const expense = all.filter((x) => x.type === 'expense').reduce((s, x) => s + x.amount, 0);
+    return { data: { income, expense, profit: income - expense, manualCount: all.filter((x) => x.source === 'manual').length } };
+  }
+
   async createFinance(ownerId: string, dto: any) {
     const shop = await this.getOwnedShop(ownerId);
+    this.assertShopWritable(shop);
+    this.assertNotFutureDate(dto.date);
     const tx = await this.prisma.financeTransaction.create({
       data: {
         shopId: shop.id, type: FinanceTransactionType.expense, source: FinanceTransactionSource.manual,
         reference: dto.reference?.trim() || `EXP-${Date.now()}`, title: dto.title?.trim() || dto.description?.trim() || 'Pengeluaran',
         detail: dto.detail?.trim() || null, vendor: dto.vendor?.trim() || null, invoiceNumber: dto.invoiceNumber?.trim() || null,
-        amount: Math.max(0, Number(dto.amount)), categoryId: dto.categoryId || null,
+        amount: Number(dto.amount), categoryId: dto.categoryId || null,
         paymentMethod: dto.paymentMethod || null, paymentLabel: dto.paymentLabel?.trim() || dto.paymentMethod || null,
         date: dto.date ? new Date(dto.date) : new Date(), timeLabel: dto.timeLabel || null, attachmentUrl: dto.attachmentUrl || null, createdById: ownerId,
       },
@@ -445,16 +495,18 @@ export class OwnerService {
 
   async updateFinance(ownerId: string, id: string, dto: any) {
     const shop = await this.getOwnedShop(ownerId);
+    this.assertShopWritable(shop);
     const existing = await this.prisma.financeTransaction.findFirst({ where: { id, shopId: shop.id } });
     if (!existing) throw new NotFoundException('Transaksi tidak ditemukan');
     if (existing.source === FinanceTransactionSource.otomatis) throw new ConflictException('Transaksi otomatis tidak dapat diubah.');
+    if (dto.date !== undefined) this.assertNotFutureDate(dto.date);
     const tx = await this.prisma.financeTransaction.update({
       where: { id },
       data: {
         title: dto.title?.trim() ?? existing.title, detail: dto.detail !== undefined ? dto.detail?.trim() || null : existing.detail,
         vendor: dto.vendor !== undefined ? dto.vendor?.trim() || null : existing.vendor,
         invoiceNumber: dto.invoiceNumber !== undefined ? dto.invoiceNumber?.trim() || null : existing.invoiceNumber,
-        amount: dto.amount !== undefined ? Math.max(0, Number(dto.amount)) : existing.amount,
+        amount: dto.amount !== undefined ? Number(dto.amount) : existing.amount,
         categoryId: dto.categoryId !== undefined ? dto.categoryId || null : existing.categoryId,
         paymentMethod: dto.paymentMethod !== undefined ? dto.paymentMethod || null : existing.paymentMethod,
         paymentLabel: dto.paymentLabel !== undefined ? dto.paymentLabel?.trim() || null : existing.paymentLabel,
@@ -467,6 +519,7 @@ export class OwnerService {
 
   async deleteFinance(ownerId: string, id: string) {
     const shop = await this.getOwnedShop(ownerId);
+    this.assertShopWritable(shop);
     const existing = await this.prisma.financeTransaction.findFirst({ where: { id, shopId: shop.id } });
     if (!existing) throw new NotFoundException('Transaksi tidak ditemukan');
     if (existing.source === FinanceTransactionSource.otomatis) throw new ConflictException('Transaksi otomatis tidak dapat dihapus.');
@@ -487,30 +540,38 @@ export class OwnerService {
 
   async createStaff(ownerId: string, dto: any) {
     const shop = await this.getOwnedShop(ownerId);
-    const count = await this.prisma.user.count({ where: { staffShopId: shop.id, role: UserRole.STAFF, isActive: true } });
-    if (count >= 5) throw new ConflictException('Kuota staf aktif sudah penuh.');
+    if (shop.status !== ShopStatus.aktif) throw new ConflictException('Staf hanya dapat ditambahkan saat toko aktif.');
     const email = dto.email.trim().toLowerCase();
-    const exists = await this.prisma.user.findUnique({ where: { email } });
-    if (exists) throw new ConflictException('Email sudah terdaftar.');
-    const passwordHash = await bcrypt.hash(dto.password || 'Password123!', 10);
-    const staff = await this.prisma.user.create({
-      data: {
-        name: dto.name.trim(), email, passwordHash, role: UserRole.STAFF, isActive: true, staffShopId: shop.id,
-        phone: dto.phone?.trim() || null, staffRole: dto.role || 'Kasir & Layanan Pesanan', staffShiftId: dto.shiftId || 'pagi',
-        staffWorkDays: dto.workDays ?? ['Senin','Selasa','Rabu','Kamis','Jumat','Sabtu'], staffBranch: dto.branch?.trim() || shop.name,
-        staffInternalNote: dto.internalNote?.trim() || null, avatarColor: ['green','blue','gray'][Math.floor(Math.random()*3)],
-      },
+    const passwordHash = await bcrypt.hash(dto.password, 10);
+    const staff = await this.prisma.$transaction(async (tx) => {
+      const count = await tx.user.count({ where: { staffShopId: shop.id, role: UserRole.STAFF, isActive: true } });
+      if (count >= 5) throw new ConflictException('Kuota staf aktif sudah penuh.');
+      const exists = await tx.user.findUnique({ where: { email } });
+      if (exists) throw new ConflictException('Email sudah terdaftar.');
+      return tx.user.create({
+        data: {
+          name: dto.name.trim(), email, passwordHash, role: UserRole.STAFF, isActive: true, staffShopId: shop.id,
+          phone: dto.phone?.trim() || null, staffRole: dto.role || 'Kasir & Layanan Pesanan', staffShiftId: dto.shiftId || 'pagi',
+          staffWorkDays: dto.workDays ?? ['Senin','Selasa','Rabu','Kamis','Jumat','Sabtu'], staffBranch: dto.branch?.trim() || shop.name,
+          staffInternalNote: dto.internalNote?.trim() || null, avatarColor: ['green','blue','gray'][Math.floor(Math.random()*3)],
+        },
+      });
     });
     return { data: this.mapStaff(staff) };
   }
 
   async updateStaff(ownerId: string, id: string, dto: any) {
     const shop = await this.getOwnedShop(ownerId);
+    this.assertShopWritable(shop);
     const existing = await this.prisma.user.findFirst({ where: { id, staffShopId: shop.id, role: UserRole.STAFF } });
     if (!existing) throw new NotFoundException('Staf tidak ditemukan');
+    const willActivate = dto.status ? dto.status === 'Aktif' : existing.isActive;
+    if (willActivate && !existing.isActive) await this.assertStaffQuota(shop.id);
+    const passwordHash = dto.password ? await bcrypt.hash(dto.password, 10) : undefined;
     const staff = await this.prisma.user.update({
       where: { id },
       data: {
+        ...(passwordHash ? { passwordHash } : {}),
         name: dto.name?.trim() ?? existing.name,
         phone: dto.phone !== undefined ? dto.phone?.trim() || null : existing.phone,
         staffRole: dto.role ?? existing.staffRole,
@@ -526,20 +587,60 @@ export class OwnerService {
 
   async updateStaffStatus(ownerId: string, id: string, dto: any) {
     const shop = await this.getOwnedShop(ownerId);
+    this.assertShopWritable(shop);
     const existing = await this.prisma.user.findFirst({ where: { id, staffShopId: shop.id, role: UserRole.STAFF } });
     if (!existing) throw new NotFoundException('Staf tidak ditemukan');
     const isActive = dto.status === 'Aktif' || dto.isActive === true;
+    if (isActive && !existing.isActive) await this.assertStaffQuota(shop.id);
     const staff = await this.prisma.user.update({ where: { id }, data: { isActive } });
     return { data: this.mapStaff(staff) };
   }
 
   async resetStaffPassword(ownerId: string, id: string) {
     const shop = await this.getOwnedShop(ownerId);
+    this.assertShopWritable(shop);
     const existing = await this.prisma.user.findFirst({ where: { id, staffShopId: shop.id, role: UserRole.STAFF } });
     if (!existing) throw new NotFoundException('Staf tidak ditemukan');
     const password = `Ratis${Math.floor(100000 + Math.random() * 900000)}`;
     await this.prisma.user.update({ where: { id }, data: { passwordHash: await bcrypt.hash(password, 10) } });
     return { data: { id, temporaryPassword: password } };
+  }
+
+  async listNotifications(ownerId: string, query: any) {
+    const shop = await this.getOwnedShop(ownerId);
+    const { page, limit, skip, take } = getPagination(query.page, query.limit);
+    const where: Prisma.NotificationWhereInput = {
+      shopId: shop.id,
+      userId: ownerId,
+      ...(query.unreadOnly === 'true' ? { isRead: false } : {}),
+    };
+    const [total, items, unread] = await Promise.all([
+      this.prisma.notification.count({ where }),
+      this.prisma.notification.findMany({ where, skip, take, orderBy: { createdAt: 'desc' } }),
+      this.prisma.notification.count({ where: { shopId: shop.id, userId: ownerId, isRead: false } }),
+    ]);
+    return {
+      data: items.map((item) => this.mapOwnerNotification(item)),
+      meta: { page, limit, total },
+      summary: { unread },
+    };
+  }
+
+  async markNotificationRead(ownerId: string, id: string) {
+    const shop = await this.getOwnedShop(ownerId);
+    const item = await this.prisma.notification.findFirst({ where: { id, shopId: shop.id, userId: ownerId } });
+    if (!item) throw new NotFoundException('Notifikasi tidak ditemukan');
+    const updated = await this.prisma.notification.update({ where: { id: item.id }, data: { isRead: true } });
+    return { data: this.mapOwnerNotification(updated) };
+  }
+
+  async markAllNotificationsRead(ownerId: string) {
+    const shop = await this.getOwnedShop(ownerId);
+    const updated = await this.prisma.notification.updateMany({
+      where: { shopId: shop.id, userId: ownerId, isRead: false },
+      data: { isRead: true },
+    });
+    return { data: { updated: updated.count } };
   }
 
   async reports(ownerId: string, query: any) {
@@ -570,6 +671,135 @@ export class OwnerService {
     return { data: { days, summary: { ...totals, totalOrders: totals.orders, completedOrders: totals.completed, pendingOrders: totals.pending, processingOrders: totals.processing, cancelledOrders: totals.cancelled, averageOrderValue: totals.completed ? Math.round(totals.omzet / totals.completed) : 0, successRate: totals.orders ? (totals.completed / totals.orders) * 100 : 0, peakDay: days.reduce((p: any, d: any) => !p || d.omzet > p.omzet ? d : p, null), averageDailyOmzet: days.length ? Math.round(totals.omzet / days.length) : 0, products: products.map((p, i) => ({ id: p.id, name: p.name, category: p.category?.name || '-', unit: p.stockUnit, sold: p.sold, revenue: p.sold * p.price, visual: this.visualFor(p.categoryId, i), tag: i === 0 ? 'Juara 1' : undefined })) } } };
   }
 
+  async exportReports(ownerId: string, query: any) {
+    const shop = await this.getOwnedShop(ownerId);
+    const type = query.type === 'keuangan' || query.type === 'finance' ? 'finance' : 'orders';
+    const from = parseDateStartWib(query.from);
+    const to = parseDateEndWib(query.to);
+    const startDate = from ?? new Date();
+    const endDate = to ?? new Date();
+    const rangeDays = Math.floor((endDate.getTime() - startDate.getTime()) / 86400000) + 1;
+    if (endDate.getTime() < startDate.getTime()) throw new BadRequestException('Rentang tanggal tidak valid.');
+    if (rangeDays > 90) throw new BadRequestException('Rentang ekspor maksimal 90 hari.');
+    const header = type === 'finance'
+      ? ['Tanggal', 'Jenis', 'Kategori', 'Deskripsi', 'Nominal', 'Sumber']
+      : ['Kode Pesanan', 'Tanggal', 'Nama Pelanggan', 'Status', 'Jumlah Item', 'Total'];
+    const rows: string[][] = [];
+    if (type === 'finance') {
+      const entries = await this.prisma.financeTransaction.findMany({
+        where: { shopId: shop.id, date: { gte: startDate, lte: endDate } },
+        orderBy: { date: 'asc' },
+      });
+      if (entries.length > 5000) throw new BadRequestException('Ekspor melebihi batas 5.000 baris. Persempit rentang ekspor.');
+      for (const entry of entries) {
+        rows.push([
+          this.toWibDateString(entry.date),
+          entry.type === 'income' ? 'Pemasukan' : 'Pengeluaran',
+          entry.categoryId ?? '-',
+          entry.title ?? '',
+          String(entry.amount),
+          entry.source === 'otomatis' ? 'ORDER' : 'MANUAL',
+        ]);
+      }
+    } else {
+      const orders = await this.prisma.order.findMany({
+        where: { shopId: shop.id, status: OrderStatus.selesai, createdAt: { gte: startDate, lte: endDate } },
+        orderBy: { createdAt: 'asc' },
+        include: { items: true },
+      });
+      if (orders.length > 5000) throw new BadRequestException('Ekspor melebihi batas 5.000 baris. Persempit rentang ekspor.');
+      for (const order of orders) {
+        rows.push([
+          order.code,
+          this.toWibDateString(order.createdAt),
+          order.customerName,
+          order.status,
+          String(order.items.reduce((sum, item) => sum + item.quantity, 0)),
+          String(order.total),
+        ]);
+      }
+    }
+    const lines = [header.map((cell) => this.escapeCsv(cell)).join(',')];
+    for (const row of rows) lines.push(row.map((cell) => this.escapeCsv(cell)).join(','));
+    return `\uFEFF${lines.join('\r\n')}`;
+  }
+
+  private escapeCsv(value: any): string {
+    const raw = String(value ?? '');
+    if (/[",\r\n]/.test(raw)) return `"${raw.replace(/"/g, '""')}"`;
+    return raw;
+  }
+
+  private toWibDateString(value: Date): string {
+    const shifted = new Date(value.getTime() + 7 * 60 * 60 * 1000);
+    const year = shifted.getUTCFullYear();
+    const month = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(shifted.getUTCDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  }
+
+  async getStorefrontPreview(ownerId: string) {
+    const shop = await this.getOwnedShop(ownerId);
+    const products = await this.prisma.product.findMany({
+      where: { shopId: shop.id, isActive: true },
+      orderBy: { createdAt: 'desc' },
+      include: { category: true },
+    });
+    return {
+      data: {
+        shop: this.mapShop(shop),
+        products: products.map((p) => ({
+          id: p.id,
+          name: p.name,
+          price: p.price,
+          stock: p.stock,
+          minStock: p.minStock,
+          stockUnit: p.stockUnit,
+          category: p.category?.name ?? '-',
+        })),
+      },
+    };
+  }
+
+  async listStockMovements(ownerId: string, productId: string, query: any) {
+    const shop = await this.getOwnedShop(ownerId);
+    const product = await this.prisma.product.findFirst({ where: { id: productId, shopId: shop.id } });
+    if (!product) throw new NotFoundException('Produk tidak ditemukan');
+    const { page, limit, skip, take } = getPagination(query.page, query.limit);
+    const where: Prisma.StockMovementWhereInput = { shopId: shop.id, productId };
+    if (query.type) where.type = query.type;
+    const from = parseDateStartWib(query.from);
+    const to = parseDateEndWib(query.to);
+    if (from || to) where.createdAt = { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) };
+    const [total, items] = await Promise.all([
+      this.prisma.stockMovement.count({ where }),
+      this.prisma.stockMovement.findMany({ where, skip, take, orderBy: { createdAt: 'desc' }, include: { actor: { select: { id: true, name: true } } } }),
+    ]);
+    const data = items.map((m) => ({
+      id: m.id,
+      type: m.type,
+      kind: m.type === StockMovementType.IN ? 'stok_awal' : m.type === StockMovementType.OUT ? 'penjualan' : 'penyesuaian',
+      delta: m.delta,
+      quantityDelta: m.delta,
+      stockBefore: m.stockBefore,
+      stockAfter: m.stockAfter,
+      reason: m.reason,
+      note: m.note,
+      actorId: m.actorId,
+      actor: m.actor,
+      orderId: m.orderId,
+      createdAt: m.createdAt,
+    }));
+    return { data, meta: { page, limit, total } };
+  }
+
+  private assertNotFutureDate(value: any) {
+    const input = new Date(value);
+    if (Number.isNaN(input.getTime())) throw new BadRequestException('Tanggal tidak valid.');
+    const todayWib = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    if (input.toISOString().slice(0, 10) > todayWib) throw new BadRequestException('Tanggal tidak boleh di masa depan.');
+  }
+
   private normalizeNib(value: any, fallback: string | null = null) {
     if (value === undefined) return fallback;
     const raw = String(value ?? '').trim();
@@ -580,6 +810,12 @@ export class OwnerService {
     return digits;
   }
 
+  private assertShopWritable(shop: { status: ShopStatus }) {
+    if (shop.status === ShopStatus.nonaktif) {
+      throw new ConflictException('Toko nonaktif hanya dapat dilihat. Hubungi admin Ratis untuk mengaktifkan kembali.');
+    }
+  }
+
   private async getOwnedShop(ownerId: string) {
     const shop = await this.prisma.shop.findUnique({ where: { ownerId }, include: { statusHistories: { orderBy: { createdAt: 'desc' }, include: { changedBy: { select: { id: true, name: true } } } }, _count: { select: { products: true, orders: true } } } });
     if (!shop) throw new NotFoundException('Toko belum terdaftar');
@@ -587,10 +823,10 @@ export class OwnerService {
   }
 
   private async resolveCategory(categoryId?: string, categoryName?: string) {
-    if (categoryId) { const c = await this.prisma.category.findUnique({ where: { id: categoryId } }); if (c) return c; }
-    if (categoryName) { const c = await this.prisma.category.findFirst({ where: { name: categoryName } }); if (c) return c; }
-    const fallback = await this.prisma.category.findFirst({ orderBy: { createdAt: 'asc' } });
-    if (!fallback) throw new BadRequestException('Kategori belum tersedia');
+    if (categoryId) { const c = await this.prisma.category.findFirst({ where: { id: categoryId, isActive: true } }); if (c) return c; }
+    if (categoryName) { const c = await this.prisma.category.findFirst({ where: { name: categoryName, isActive: true } }); if (c) return c; }
+    const fallback = await this.prisma.category.findFirst({ where: { isActive: true }, orderBy: { createdAt: 'asc' } });
+    if (!fallback) throw new BadRequestException('Kategori aktif belum tersedia');
     return fallback;
   }
   private async uniqueShopSlug(base: string) { let slug = base; let i = 2; for (;;) { const found = await this.prisma.shop.findUnique({ where: { slug } }); if (!found) return slug; slug = `${base}-${i++}`; } }
@@ -612,6 +848,20 @@ export class OwnerService {
   private mapStaff(s: any) { const role = s.staffRole || 'Kasir & Layanan Pesanan'; return { id:s.id, name:s.name, email:s.email, phone:s.phone || '-', avatarColor:s.avatarColor || 'green', avatarInitials:s.name.split(' ').filter(Boolean).slice(0,2).map((x:string)=>x[0]?.toUpperCase()).join(''), role, access:this.roleAccess(role), lastActive:s.staffLastActive ? new Date(s.staffLastActive).toLocaleString('id-ID') : 'Belum ada aktivitas', lastActiveDevice:s.staffLastActiveDevice || '', status:s.isActive ? 'Aktif' : 'Nonaktif', shiftId:s.staffShiftId || 'pagi', workDays:Array.isArray(s.staffWorkDays)?s.staffWorkDays:[], branch:s.staffBranch || '', internalNote:s.staffInternalNote || '' }; }
   private mapStaffDetail(s: any, storeName: string) { const base = this.mapStaff(s); const metrics=[{key:'orders',label:'Pesanan',value:128,tone:'default'},{key:'rating',label:'Rating',value:4.8,tone:'good'},{key:'attendance',label:'Kehadiran',value:'98%',tone:'good'}]; const activities=[{id:'a1',category:'order',kind:'Pesanan',tagTone:'green',time:'Hari ini, 10:20 WIB',title:'Memproses pesanan',description:'Memproses pesanan masuk dari pelanggan.'},{id:'a2',category:'stock',kind:'Stok',tagTone:'amber',time:'Kemarin, 16:10 WIB',title:'Memperbarui stok',description:'Melakukan penyesuaian stok produk.'}]; return { staff: base, staffCode:`STF-${s.id.slice(-4).toUpperCase()}`, roleLevel: base.role, joinedAt: new Date(s.createdAt).toLocaleDateString('id-ID',{day:'numeric',month:'long',year:'numeric'}), tenure:'-', shiftName: base.shiftId, shiftTime:'-', branch: base.branch || storeName, internalNote: base.internalNote || '-', internalNoteUpdated: new Date(s.updatedAt).toLocaleDateString('id-ID'), metrics, accessModules: base.access.map((a:string)=>({label:a,enabled:true})), restrictedModules: ['Laporan','Pengaturan'].map((a)=>({label:a,enabled:false})), activities, session:{isLoggedIn:s.isActive,lastLogin:new Date(s.updatedAt).toLocaleString('id-ID'),device:s.staffLastActiveDevice || '-',ip:'-',appVersion:'Web',location:base.branch || storeName}, quotaPosition:`1 dari 5` }; }
   private roleAccess(role: string) { if (role.includes('Dapur') || role.includes('Stok')) return ['Pesanan','Penyesuaian Stok','Opname Bahan']; if (role.includes('Packing')) return ['Pesanan','Cetak Resi','Status Kirim']; return ['Pesanan','POS Kasir','Chat Pelanggan']; }
+  private async assertStaffQuota(shopId: string) { const active = await this.prisma.user.count({ where: { staffShopId: shopId, role: UserRole.STAFF, isActive: true } }); if (active >= 5) throw new ConflictException('Kuota staf aktif sudah penuh.'); }
   private visualFor(_categoryId: string, i: number) { return ['lapis','pastel','risol','brownies'][i % 4]; }
-  private buildNotifications(orders: any[], lowStock: any[]) { const n:any[]=[]; for(const o of orders.slice(0,3)) n.push({ id:`n-order-${o.id}`, title:'Pesanan baru masuk', message:`${o.code} � Rp ${o.total.toLocaleString('id-ID')}`, time:new Date(o.createdAt).toLocaleString('id-ID'), to:'/owner/pesanan' }); for(const p of lowStock.slice(0,2)) n.push({ id:`n-stock-${p.id}`, title:'Stok menipis', message:`${p.name} tersisa ${p.stock} ${p.stockUnit}`, time:new Date(p.updatedAt).toLocaleString('id-ID'), to:'/owner/produk' }); return n.slice(0,5); }
+  private mapOwnerNotification(item: any) {
+    const data = (item.data ?? null) as { orderId?: string; productId?: string } | null;
+    return {
+      id: item.id,
+      type: item.type,
+      title: item.title,
+      message: item.message,
+      data,
+      isRead: item.isRead,
+      createdAt: item.createdAt,
+      time: new Date(item.createdAt).toLocaleString('id-ID'),
+      to: data?.orderId ? `/owner/pesanan/${data.orderId}` : data?.productId ? '/owner/produk' : '/owner/toko',
+    };
+  }
 }

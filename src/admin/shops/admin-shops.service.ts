@@ -4,10 +4,11 @@
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { AdminAction, Prisma, ShopStatus } from '@prisma/client';
+import { AdminAction, NotificationType, Prisma, ShopStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { getPagination } from '../../common/utils/helpers';
 import { AdminLogService } from '../../common/services/admin-log.service';
+import { notifyShopUsers } from '../../common/utils/notifications';
 
 @Injectable()
 export class AdminShopsService {
@@ -249,10 +250,51 @@ export class AdminShopsService {
       await tx.adminLog.create({
         data: { adminId, action, targetType: 'SHOP', targetId: id, reason },
       });
+      const notification = this.shopStatusNotification(fresh.status, toStatus, s.name, reason);
+      if (notification) {
+        await notifyShopUsers(tx, {
+          shopId: id,
+          recipients: [s.owner.id],
+          type: notification.type,
+          title: notification.title,
+          message: notification.message,
+          data: { shopId: id, status: toStatus, source: 'auto' },
+        });
+      }
       return s;
     });
 
     return updated;
+  }
+
+  private shopStatusNotification(
+    from: ShopStatus,
+    to: ShopStatus,
+    shopName: string,
+    reason: string | null,
+  ) {
+    if (to === ShopStatus.aktif) {
+      return {
+        type: NotificationType.shop_approved,
+        title: from === ShopStatus.nonaktif ? 'Toko diaktifkan kembali' : 'Toko disetujui',
+        message: `${shopName} telah aktif dan storefront siap tayang.`,
+      };
+    }
+    if (to === ShopStatus.ditolak) {
+      return {
+        type: NotificationType.shop_rejected,
+        title: 'Toko ditolak',
+        message: `${shopName} ditolak. Alasan: ${reason || 'tidak ada alasan'}`,
+      };
+    }
+    if (to === ShopStatus.nonaktif) {
+      return {
+        type: NotificationType.shop_deactivated,
+        title: 'Toko dinonaktifkan',
+        message: `${shopName} dinonaktifkan. Alasan: ${reason || 'tidak ada alasan'}`,
+      };
+    }
+    return null;
   }
 
   private assertTransition(from: ShopStatus, to: ShopStatus) {

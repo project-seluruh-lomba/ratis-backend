@@ -4,9 +4,10 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { OrderStatus, Prisma, ShopStatus } from '@prisma/client';
+import { NotificationType, OrderStatus, Prisma, ShopStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { getPagination } from '../common/utils/helpers';
+import { notifyLowStock, notifyShopUsers } from '../common/utils/notifications';
 import { CreateOrderDto } from './dto/create-order.dto';
 
 @Injectable()
@@ -51,14 +52,14 @@ export class StorefrontService {
     return this.prisma.$transaction(async (tx) => {
       const customer = await tx.user.findUnique({ where: { id: customerId } });
       if (!customer) throw new NotFoundException('Pelanggan tidak ditemukan');
-      const shop = await tx.shop.findUnique({ where: { slug: dto.shopSlug }, select: { id: true, name: true, status: true } });
+      const shop = await tx.shop.findUnique({ where: { slug: dto.shopSlug }, select: { id: true, name: true, status: true, ownerId: true } });
       if (!shop) throw new NotFoundException('Toko tidak ditemukan');
       if (shop.status !== ShopStatus.aktif) throw new ConflictException('Toko sedang tidak aktif sehingga tidak menerima pesanan baru');
 
       const qtyByProduct = new Map<string, number>();
       for (const item of dto.items) qtyByProduct.set(item.productId, (qtyByProduct.get(item.productId) ?? 0) + item.quantity);
       const productIds = [...qtyByProduct.keys()];
-      const products = await tx.product.findMany({ where: { id: { in: productIds }, shopId: shop.id, isActive: true }, select: { id: true, name: true, price: true, stock: true } });
+      const products = await tx.product.findMany({ where: { id: { in: productIds }, shopId: shop.id, isActive: true }, select: { id: true, name: true, price: true, stock: true, minStock: true, stockUnit: true } });
       if (products.length !== productIds.length) throw new BadRequestException('Ada produk yang tidak valid atau sudah tidak dijual');
 
       let total = 0;
@@ -85,8 +86,18 @@ export class StorefrontService {
       for (const product of products) {
         const qty = qtyByProduct.get(product.id) ?? 0;
         await tx.product.update({ where: { id: product.id }, data: { stock: { decrement: qty } } });
-        await tx.stockMovement.create({ data: { shopId: shop.id, productId: product.id, type: 'OUT', delta: -qty, stockBefore: product.stock, stockAfter: product.stock - qty, reason: `Pesanan ${code}`, actorId: customerId } });
+        await tx.stockMovement.create({ data: { shopId: shop.id, productId: product.id, orderId: order.id, type: 'OUT', delta: -qty, stockBefore: product.stock, stockAfter: product.stock - qty, reason: `Pesanan ${code}`, actorId: customerId } });
+        await notifyLowStock(tx, { shopId: shop.id, productId: product.id, productName: product.name, stockBefore: product.stock, stockAfter: product.stock - qty, minStock: product.minStock, unit: product.stockUnit });
       }
+
+      await notifyShopUsers(tx, {
+        shopId: shop.id,
+        type: NotificationType.order_new,
+        title: 'Pesanan baru masuk',
+        message: `Pesanan ${code} dari ${customer.name} menunggu diproses.`,
+        data: { orderId: order.id, orderCode: order.code, source: 'auto' },
+        includeStaff: true,
+      });
 
       return {
         data: {

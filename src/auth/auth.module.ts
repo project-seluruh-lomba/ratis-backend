@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { MulterModule } from '@nestjs/platform-express';
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import { ConfigService } from '@nestjs/config';
@@ -11,6 +12,7 @@ import { OwnerModule } from '../owner/owner.module';
 @Module({
   imports: [
     PassportModule,
+    MulterModule.register({}),
     OwnerModule,
     JwtModule.registerAsync({
       inject: [ConfigService],

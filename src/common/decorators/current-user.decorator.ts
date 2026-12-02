@@ -7,6 +7,7 @@ export interface AuthUser {
   name: string;
   role: string;
   isActive: boolean;
+  staffShopId?: string | null;
 }
 
 export const CurrentUser = createParamDecorator(

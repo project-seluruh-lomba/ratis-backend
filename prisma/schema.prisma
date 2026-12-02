@@ -73,6 +73,15 @@ enum StaffStatus {
   Nonaktif
 }
 
+enum NotificationType {
+  order_new
+  order_cancelled
+  low_stock
+  shop_approved
+  shop_rejected
+  shop_deactivated
+}
+
 model User {
   id                    String    @id @default(cuid())
   name                  String
@@ -102,6 +111,7 @@ model User {
   adminLogs           AdminLog[]
   stockMovements      StockMovement[]      @relation("StockMovementActor")
   financeTransactions FinanceTransaction[] @relation("FinanceCreatedBy")
+  notifications       Notification[]       @relation("UserNotifications")
 
   @@index([role, isActive])
   @@index([staffShopId])
@@ -136,6 +146,7 @@ model Shop {
   orders              Order[]
   stockMovements      StockMovement[]
   financeTransactions FinanceTransaction[]
+  notifications       Notification[]
 
   @@index([status])
   @@index([createdAt])
@@ -215,6 +226,8 @@ model Order {
   status        OrderStatus @default(pending)
   cancelReason  String?     @db.Text
   source        String      @default("storefront")
+  completedAt   DateTime?
+  cancelledAt   DateTime?
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
 
@@ -222,6 +235,7 @@ model Order {
   customer        User?                @relation("CustomerOrders", fields: [customerId], references: [id])
   items           OrderItem[]
   statusHistories OrderStatusHistory[]
+  stockMovements  StockMovement[]
 
   @@index([createdAt])
   @@index([shopId, status])
@@ -280,6 +294,7 @@ model StockMovement {
   id          String            @id @default(cuid())
   shopId      String
   productId   String
+  orderId     String?
   type        StockMovementType
   delta       Int
   stockBefore Int
@@ -291,11 +306,13 @@ model StockMovement {
 
   shop    Shop    @relation(fields: [shopId], references: [id])
   product Product @relation(fields: [productId], references: [id])
+  order   Order?  @relation(fields: [orderId], references: [id])
   actor   User?   @relation("StockMovementActor", fields: [actorId], references: [id])
 
   @@index([shopId, createdAt])
   @@index([productId, createdAt])
   @@index([actorId])
+  @@index([orderId])
 }
 
 model FinanceTransaction {
@@ -325,4 +342,22 @@ model FinanceTransaction {
   @@unique([shopId, reference])
   @@index([shopId, date])
   @@index([shopId, type, date])
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  shopId    String
+  type      NotificationType @default(order_new)
+  title     String
+  message   String           @db.Text
+  data      Json?
+  isRead    Boolean          @default(false)
+  createdAt DateTime         @default(now())
+
+  user User @relation("UserNotifications", fields: [userId], references: [id])
+  shop Shop @relation(fields: [shopId], references: [id])
+
+  @@index([userId, isRead, createdAt])
+  @@index([shopId, createdAt])
 }

@@ -1,5 +1,8 @@
-import { Body, Controller, Get, HttpCode, Post, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, HttpCode, Post, Req, UseGuards, UseInterceptors } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { basename } from 'path';
+import type { Request } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
@@ -25,17 +28,19 @@ export class AuthController {
 
   @Public()
   @Throttle({ default: { limit: 10, ttl: 60000 } })
-  @Post('owner/login')
-  @HttpCode(200)
-  ownerLogin(@Body() dto: LoginDto) {
-    return this.owner.login(dto);
-  }
-
-  @Public()
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
-  @Post('register')
-  register(@Body() dto: RegisterOwnerDto) {
-    return this.owner.register(dto);
+  @Post('register-owner')
+  @UseInterceptors(FileInterceptor('photo', {
+    dest: 'uploads',
+    limits: { fileSize: 2 * 1024 * 1024 },
+    fileFilter: (_req, file, callback) => {
+      const ok = file.mimetype === 'image/jpeg' || file.mimetype === 'image/png';
+      callback(ok ? null : new BadRequestException('Foto harus berupa JPG atau PNG.'), ok);
+    },
+  }))
+  register(@Req() req: Request & { file?: any }, @Body() dto: RegisterOwnerDto) {
+    const file = req.file;
+    const photoUrl = file ? basename(file.path) : dto.photoUrl;
+    return this.owner.register({ ...dto, photoUrl });
   }
 
   @ApiBearerAuth()

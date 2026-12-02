@@ -22,6 +22,11 @@ export class RegisterOwnerDto {
   password!: string;
 
   @IsString()
+  @MinLength(8, { message: 'Konfirmasi password minimal 8 karakter' })
+  @MaxLength(72, { message: 'Konfirmasi password maksimal 72 karakter' })
+  confirmPassword!: string;
+
+  @IsString()
   @MinLength(2, { message: 'Nama toko minimal 2 karakter' })
   @MaxLength(80, { message: 'Nama toko maksimal 80 karakter' })
   shopName!: string;

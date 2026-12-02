@@ -4,6 +4,7 @@ import {
   FinancePaymentMethod,
   FinanceTransactionSource,
   FinanceTransactionType,
+  NotificationType,
   OrderStatus,
   PrismaClient,
   ProductEtalaseStatus,
@@ -68,6 +69,11 @@ const productDefs: ProductSeed[] = [
   { shopSlug: 'keripik-tempe-mbok-nem', categorySlug: 'makanan', name: 'Keripik Tempe Original 250g', price: 18000, stock: 100 },
   { shopSlug: 'keripik-tempe-mbok-nem', categorySlug: 'makanan', name: 'Keripik Pisang Cokelat 200g', price: 22000, stock: 80 },
   { shopSlug: 'keripik-tempe-mbok-nem', categorySlug: 'makanan', name: 'Keripik Singkong Balado 200g', price: 16000, stock: 90 },
+  { shopSlug: 'warung-bu-sari', categorySlug: 'makanan', name: 'Nasi Kotak Ayam Bakar', price: 35000, stock: 24 },
+  { shopSlug: 'warung-bu-sari', categorySlug: 'makanan', name: 'Nasi Kotak Rendang', price: 40000, stock: 2 },
+  { shopSlug: 'dapur-oma-elly', categorySlug: 'makanan', name: 'Paket Katering Tumpeng Mini', price: 150000, stock: 8 },
+  { shopSlug: 'toko-berkah-jaya', categorySlug: 'makanan', name: 'Beras Premium 5kg', price: 72000, stock: 0 },
+  { shopSlug: 'kopi-nusantara-lestari', categorySlug: 'minuman', name: 'Kopi Arabika Gayo Edisi Terbatas', price: 68000, stock: 12 },
 ];
 
 const extraUsers = [
@@ -228,7 +234,11 @@ async function main() {
       await prisma.orderStatusHistory.createMany({ data: hist });
     }
 
+    await prisma.financeTransaction.deleteMany({
+      where: { shopId: legacyShop.id, type: FinanceTransactionType.income, reference: { startsWith: '#' } },
+    });
     for (const f of legacy.finance || []) {
+      if (f.type === 'income') continue;
       const ref = String(f.reference || `#LEG-${f.id}`);
       const existing = await prisma.financeTransaction.findFirst({ where: { shopId: legacyShop.id, reference: ref } });
       const data: any = {
@@ -278,6 +288,183 @@ async function main() {
     else if (status === OrderStatus.diproses || status === OrderStatus.selesai) { histories.push({ fromStatus: OrderStatus.pending, toStatus: OrderStatus.diproses, note: 'Pesanan dikonfirmasi dan mulai diproses oleh toko.', createdAt: addMinutes(createdAt, 30) }); if (status === OrderStatus.selesai) histories.push({ fromStatus: OrderStatus.diproses, toStatus: OrderStatus.selesai, note: 'Pesanan selesai dan diterima pelanggan.', createdAt: addMinutes(createdAt, 120) }); }
     await prisma.orderStatusHistory.createMany({ data: histories.map((h) => ({ orderId: order.id, ...h })) });
   }
+
+  // --- Demo data sesuai PRD bagian 14: riwayat stok, keuangan, dan notifikasi ---
+  const demoShops = await prisma.shop.findMany({
+    where: { slug: { in: ownerDefs.map((def) => def.slug) } },
+    select: { id: true, slug: true, ownerId: true },
+  });
+  const demoShopIds = demoShops.map((shop) => shop.id);
+  const demoOrders = await prisma.order.findMany({
+    where: { shopId: { in: demoShopIds } },
+    include: { items: true },
+    orderBy: { createdAt: 'asc' },
+  });
+  const demoProducts = await prisma.product.findMany({
+    where: { shopId: { in: demoShopIds } },
+    select: { id: true, shopId: true, name: true, stock: true, createdAt: true },
+  });
+  const targetStock = new Map(demoProducts.map((product) => [product.id, product.stock]));
+  const setDemoStock = (shopSlug: string, name: string, stock: number) => {
+    const shop = demoShops.find((item) => item.slug === shopSlug);
+    const product = demoProducts.find((item) => item.shopId === shop?.id && item.name === name);
+    if (product) targetStock.set(product.id, stock);
+  };
+  setDemoStock('kopi-nusantara-lestari', 'Cold Brew Botol 250ml', 3);
+  setDemoStock('kopi-nusantara-lestari', 'Kopi Robusta Lampung 200g', 0);
+  setDemoStock('warung-bu-sari', 'Nasi Kotak Rendang', 2);
+
+  type DemoMove = { at: Date; type: StockMovementType; delta: number; reason: string; orderId?: string; note?: string };
+  await prisma.stockMovement.deleteMany({ where: { shopId: { in: demoShopIds } } });
+  let createdMovements = 0;
+  for (const product of demoProducts) {
+    const target = targetStock.get(product.id) ?? product.stock;
+    const moves: DemoMove[] = [];
+    for (const order of demoOrders) {
+      if (order.shopId !== product.shopId) continue;
+      const item = order.items.find((entry) => entry.productId === product.id);
+      if (!item) continue;
+      moves.push(order.status === OrderStatus.dibatalkan
+        ? { at: addMinutes(order.createdAt, 40), type: StockMovementType.IN, delta: item.quantity, reason: `Pembatalan ${order.code}`, orderId: order.id }
+        : { at: addMinutes(order.createdAt, 10), type: StockMovementType.OUT, delta: -item.quantity, reason: `Penjualan ${order.code}`, orderId: order.id });
+    }
+    if (product.name === 'Pastel Tutup Panggang Jumbo') {
+      moves.push({ at: daysAgo(2, 9, 30), type: StockMovementType.ADJUST, delta: 18, reason: 'Penyesuaian stok setelah belanja bahan', note: 'Penerimaan bahan dari supplier' });
+    }
+    moves.sort((a, b) => a.at.getTime() - b.at.getTime());
+    const net = moves.reduce((sum, move) => sum + move.delta, 0);
+    let cumulative = 0;
+    let minInitial = 0;
+    for (const move of moves) {
+      cumulative += move.delta;
+      if (-cumulative > minInitial) minInitial = -cumulative;
+    }
+    const initial = Math.max(0, target - net, minInitial);
+    const finalAdjust = target - (initial + net);
+    if (finalAdjust !== 0) {
+      const lastAt = moves.length ? moves[moves.length - 1].at : daysAgo(1);
+      moves.push({ at: addMinutes(lastAt, 1), type: StockMovementType.ADJUST, delta: finalAdjust, reason: 'Penyesuaian stok demo', note: 'Menyesuaikan stok akhir ke jumlah aktual' });
+    }
+    const firstAt = moves.length
+      ? new Date(Math.min(product.createdAt.getTime(), ...moves.map((move) => move.at.getTime())))
+      : product.createdAt;
+    const timeline: DemoMove[] = [
+      { at: addMinutes(firstAt, -60), type: StockMovementType.IN, delta: initial, reason: 'Stok awal' },
+      ...moves,
+    ].sort((a, b) => a.at.getTime() - b.at.getTime());
+    let running = 0;
+    const rows = timeline.map((move) => {
+      const stockBefore = running;
+      const stockAfter = running + move.delta;
+      running = stockAfter;
+      return {
+        shopId: product.shopId, productId: product.id, orderId: move.orderId ?? null,
+        type: move.type, delta: move.delta, stockBefore, stockAfter,
+        reason: move.reason, note: move.note ?? null,
+        actorId: demoShops.find((shop) => shop.id === product.shopId)?.ownerId ?? null,
+        createdAt: move.at,
+      };
+    });
+    await prisma.stockMovement.createMany({ data: rows });
+    createdMovements += rows.length;
+    if (product.stock !== target) await prisma.product.update({ where: { id: product.id }, data: { stock: target } });
+  }
+
+  let createdIncome = 0;
+  for (const order of demoOrders) {
+    const completedAt = order.status === OrderStatus.selesai ? addMinutes(order.createdAt, 120) : null;
+    const cancelledAt = order.status === OrderStatus.dibatalkan ? addMinutes(order.createdAt, 20) : null;
+    if (completedAt || cancelledAt) {
+      await prisma.order.update({ where: { id: order.id }, data: { ...(completedAt ? { completedAt } : {}), ...(cancelledAt ? { cancelledAt } : {}) } });
+    }
+    if (!completedAt) continue;
+    const reference = `INV-${order.code.replace(/^#/, '')}`;
+    const data = {
+      shopId: order.shopId, type: FinanceTransactionType.income, source: FinanceTransactionSource.otomatis,
+      reference, title: `Penjualan ${order.code}`, detail: `Pesanan selesai dari ${order.customerName}`,
+      amount: order.total, categoryId: null, paymentMethod: FinancePaymentMethod.transfer,
+      paymentLabel: order.paymentMethod, date: completedAt,
+      createdById: demoShops.find((shop) => shop.id === order.shopId)?.ownerId ?? null,
+    };
+    const existing = await prisma.financeTransaction.findUnique({ where: { shopId_reference: { shopId: order.shopId, reference } } });
+    if (existing) await prisma.financeTransaction.update({ where: { id: existing.id }, data });
+    else await prisma.financeTransaction.create({ data });
+    createdIncome += 1;
+  }
+
+  const demoExpenses = [
+    { slug: 'kopi-nusantara-lestari', title: 'Pembelian biji kopi Gayo 10 kg', vendor: 'Koperasi Petani Gayo', amount: 1850000, categoryId: 'bahan-baku', days: 2 },
+    { slug: 'kopi-nusantara-lestari', title: 'Botol kaca cold brew 250 ml', vendor: 'CV Mitra Kemasan', amount: 640000, categoryId: 'kemasan', days: 5 },
+    { slug: 'kopi-nusantara-lestari', title: 'Listrik dan air usaha', vendor: 'PLN / PDAM', amount: 350000, categoryId: 'operasional', days: 8 },
+    { slug: 'batik-sekar-wangi', title: 'Pembelian kain katun primissima', vendor: 'CV Sutra Indah', amount: 2400000, categoryId: 'bahan-baku', days: 3 },
+    { slug: 'batik-sekar-wangi', title: 'Pewarna batik dan lilin malam', vendor: 'Toko Ngrumput', amount: 475000, categoryId: 'bahan-baku', days: 7 },
+    { slug: 'batik-sekar-wangi', title: 'Kemasan kain dan kartu ucapan', vendor: 'CV Mitra Kemasan', amount: 280000, categoryId: 'kemasan', days: 11 },
+    { slug: 'keripik-tempe-mbok-nem', title: 'Tempe dan pisang bahan baku', vendor: 'Pasar Tradisional Malang', amount: 720000, categoryId: 'bahan-baku', days: 1 },
+    { slug: 'keripik-tempe-mbok-nem', title: 'Minyak goreng 20 liter', vendor: 'Toko Sembako Jaya', amount: 560000, categoryId: 'bahan-baku', days: 6 },
+    { slug: 'keripik-tempe-mbok-nem', title: 'Plastik kemasan dan label', vendor: 'CV Mitra Kemasan', amount: 310000, categoryId: 'kemasan', days: 10 },
+  ];
+  for (const [index, expense] of demoExpenses.entries()) {
+    const shop = demoShops.find((item) => item.slug === expense.slug);
+    if (!shop) continue;
+    const reference = `EXP-DEMO-${String(index + 1).padStart(3, '0')}`;
+    const data = {
+      shopId: shop.id, type: FinanceTransactionType.expense, source: FinanceTransactionSource.manual,
+      reference, title: expense.title, detail: 'Pengeluaran operasional toko', vendor: expense.vendor,
+      amount: expense.amount, categoryId: expense.categoryId, paymentMethod: FinancePaymentMethod.kas,
+      paymentLabel: 'Kas toko', date: daysAgo(expense.days, 10, 15), timeLabel: '10:15 WIB',
+      createdById: shop.ownerId,
+    };
+    const existing = await prisma.financeTransaction.findUnique({ where: { shopId_reference: { shopId: shop.id, reference } } });
+    if (existing) await prisma.financeTransaction.update({ where: { id: existing.id }, data });
+    else await prisma.financeTransaction.create({ data });
+  }
+
+  const demoShop = demoShops.find((shop) => shop.slug === 'kopi-nusantara-lestari');
+  let notes: any[] = [];
+  if (demoShop) {
+    const recipients = await prisma.user.findMany({
+      where: { OR: [{ id: demoShop.ownerId }, { staffShopId: demoShop.id, isActive: true }] },
+      select: { id: true, email: true },
+      orderBy: { email: 'asc' },
+    });
+    const demoStaff = recipients.find((user) => user.email === 'staff1@ratis.id');
+    const orderedRecipients = [
+      ...(demoStaff ? [demoStaff] : []),
+      ...recipients.filter((user) => user.id !== demoStaff?.id),
+    ];
+    await prisma.notification.deleteMany({ where: { shopId: demoShop.id, userId: { in: recipients.map((user) => user.id) } } });
+    const recentOrders = demoOrders.filter((order) => order.shopId === demoShop.id && order.status !== OrderStatus.dibatalkan).slice(-4);
+    const lowStock = demoProducts.filter((product) => product.shopId === demoShop.id && (targetStock.get(product.id) ?? product.stock) <= 5).slice(0, 2);
+    const cancelledOrder = demoOrders.find((order) => order.shopId === demoShop.id && order.status === OrderStatus.dibatalkan);
+    notes = [
+      ...recentOrders.map((order, index) => ({
+        userId: orderedRecipients.length ? orderedRecipients[index % orderedRecipients.length].id : demoShop.ownerId,
+        type: NotificationType.order_new,
+        title: 'Pesanan baru masuk',
+        message: `${order.code} dari ${order.customerName} menunggu diproses.`,
+        data: { orderId: order.id, orderCode: order.code, source: 'seed' },
+        isRead: index > 2,
+      })),
+      ...lowStock.map((product, index) => ({
+        userId: demoShop.ownerId,
+        type: NotificationType.low_stock,
+        title: 'Stok menipis',
+        message: `${product.name} tersisa ${targetStock.get(product.id) ?? product.stock} ${product.name.includes('Cold Brew') ? 'botol' : 'pcs'}.`,
+        data: { productId: product.id, source: 'seed' },
+        isRead: index === 1,
+      })),
+      { userId: demoShop.ownerId, type: NotificationType.shop_approved, title: 'Toko disetujui', message: 'Toko telah aktif dan storefront siap tayang.', data: { shopId: demoShop.id, source: 'seed' }, isRead: true },
+      ...(cancelledOrder ? [{ userId: demoShop.ownerId, type: NotificationType.order_cancelled, title: 'Pesanan dibatalkan', message: `${cancelledOrder.code} dibatalkan oleh pelanggan.`, data: { orderId: cancelledOrder.id, orderCode: cancelledOrder.code, source: 'seed' }, isRead: false }] : []),
+    ];
+    for (const [index, note] of notes.slice(0, 8).entries()) {
+      await prisma.notification.create({ data: {
+        userId: note.userId, shopId: demoShop.id, type: note.type,
+        title: note.title, message: note.message, data: note.data as any, isRead: note.isRead,
+        createdAt: daysAgo(index % 7, 8 + index, (index * 11) % 60),
+      } });
+    }
+  }
+
   const now = new Date();
   for (const category of Object.values(categories)) {
     const existingLog = await prisma.adminLog.count({ where: { targetType: 'CATEGORY', targetId: category.id } });
@@ -295,7 +482,7 @@ async function main() {
   const loginLog = await prisma.adminLog.count({ where: { action: AdminAction.LOGIN } });
   if (loginLog === 0) await prisma.adminLog.create({ data: { adminId: admin.id, action: AdminAction.LOGIN, targetType: 'USER', targetId: admin.id, createdAt: addMinutes(now, -45) } });
 
-  console.log('Seed selesai:', { admin: adminEmail, legacyOwner: legacyOwner?.email, legacyProducts: legacy.products?.length || 0, legacyOrders: legacy.orders?.length || 0, legacyFinance: legacy.finance?.length || 0, legacyStaff: legacy.staff?.length || 0 });
+  console.log('Seed selesai:', { admin: adminEmail, legacyOwner: legacyOwner?.email, legacyProducts: legacy.products?.length || 0, legacyOrders: legacy.orders?.length || 0, legacyFinance: legacy.finance?.length || 0, legacyStaff: legacy.staff?.length || 0, stockMovements: createdMovements, incomeOtomatis: createdIncome, pengeluaranDemo: demoExpenses.length, notifications: notes.length });
 }
 
 main().catch((e) => { console.error(e); process.exit(1); }).finally(async () => { await prisma.$disconnect(); });

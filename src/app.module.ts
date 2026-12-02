@@ -17,6 +17,7 @@ import { AdminOrdersModule } from './admin/orders/admin-orders.module';
 import { AdminUsersModule } from './admin/users/admin-users.module';
 import { AdminLogsModule } from './admin/logs/admin-logs.module';
 import { OwnerModule } from './owner/owner.module';
+import { StaffModule } from './staff/staff.module';
 import { StorefrontModule } from './storefront/storefront.module';
 import { HealthModule } from './health/health.module';
 
@@ -46,6 +47,7 @@ import { HealthModule } from './health/health.module';
     AdminUsersModule,
     AdminLogsModule,
     OwnerModule,
+    StaffModule,
     StorefrontModule,
   ],
   controllers: [AppController],

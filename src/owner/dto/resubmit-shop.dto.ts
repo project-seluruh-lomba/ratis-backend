@@ -1,10 +1,17 @@
-import { IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
+import {
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+  MinLength,
+  ValidateIf,
+} from 'class-validator';
 
 export class ResubmitShopDto {
   @IsOptional()
   @IsString()
-  @MinLength(2, { message: 'Nama toko minimal 2 karakter' })
-  @MaxLength(80, { message: 'Nama toko maksimal 80 karakter' })
+  @MinLength(3, { message: 'Nama toko minimal 3 karakter' })
+  @MaxLength(100, { message: 'Nama toko maksimal 100 karakter' })
   shopName?: string;
 
   @IsOptional()
@@ -21,11 +28,12 @@ export class ResubmitShopDto {
 
   @IsOptional()
   @IsString()
-  @MinLength(10, { message: 'Deskripsi minimal 10 karakter' })
+  @MinLength(20, { message: 'Deskripsi minimal 20 karakter' })
   @MaxLength(500, { message: 'Deskripsi maksimal 500 karakter' })
   description?: string;
 
   @IsOptional()
+  @ValidateIf((dto: ResubmitShopDto) => dto.nib !== '')
   @Matches(/^\d{13}$/, { message: 'NIB harus 13 digit angka' })
   nib?: string;
 
