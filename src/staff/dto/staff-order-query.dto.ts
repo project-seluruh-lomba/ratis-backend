@@ -16,6 +16,10 @@ export class StaffOrderQueryDto extends PaginationQueryDto {
 
   @IsOptional()
   @IsString()
+  fulfillment?: string;
+
+  @IsOptional()
+  @IsString()
   from?: string;
 
   @IsOptional()

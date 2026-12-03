@@ -221,8 +221,16 @@ export class StaffService {
     const { shop } = await this.getContext(userId);
     const { page, limit, skip, take } = getPagination(query.page, query.limit);
     const where: Prisma.ProductWhereInput = { shopId: shop.id };
+    const summaryPromise = this.getProductSummary(shop.id);
 
-    if (query.q?.trim()) where.name = { contains: query.q.trim() };
+    if (query.q?.trim()) {
+      const q = query.q.trim();
+      where.OR = [
+        { name: { contains: q } },
+        { sku: { contains: q } },
+        { category: { name: { contains: q } } },
+      ];
+    }
     if (query.categoryId) where.categoryId = query.categoryId;
     if (query.isActive === 'true') where.isActive = true;
     if (query.isActive === 'false') where.isActive = false;
@@ -230,7 +238,22 @@ export class StaffService {
     let total = 0;
     let items: ProductWithCategory[] = [];
 
-    if (query.lowStock === 'true' || query.lowStock === 'false') {
+    if (query.stockStatus && query.stockStatus !== 'semua') {
+      const all = await this.prisma.product.findMany({
+        where,
+        orderBy: { updatedAt: 'desc' },
+        include: { category: { select: { id: true, name: true, slug: true } } },
+      });
+      const filtered = all.filter((product) => {
+        if (query.stockStatus === 'habis') return product.stock <= 0;
+        if (query.stockStatus === 'menipis') {
+          return product.stock > 0 && product.stock <= product.minStock;
+        }
+        return product.stock > product.minStock;
+      });
+      total = filtered.length;
+      items = filtered.slice(skip, skip + take);
+    } else if (query.lowStock === 'true' || query.lowStock === 'false') {
       const all = await this.prisma.product.findMany({
         where,
         orderBy: { updatedAt: 'desc' },
@@ -261,6 +284,7 @@ export class StaffService {
     return {
       data: items.map((product) => this.mapProduct(product)),
       meta: { page, limit, total },
+      summary: await summaryPromise,
     };
   }
 
@@ -406,8 +430,12 @@ export class StaffService {
     const { shop } = await this.getContext(userId);
     const { page, limit, skip, take } = getPagination(query.page, query.limit);
     const where: Prisma.OrderWhereInput = { shopId: shop.id };
+    const dateWhere: Prisma.OrderWhereInput = { shopId: shop.id };
 
     if (query.status && query.status !== 'semua') where.status = query.status;
+    if (query.fulfillment && query.fulfillment !== 'semua') {
+      where.fulfillment = query.fulfillment;
+    }
     if (query.q?.trim()) {
       const q = query.q.trim();
       where.OR = [
@@ -420,13 +448,15 @@ export class StaffService {
     const from = parseDateStartWib(query.from);
     const to = parseDateEndWib(query.to);
     if (from || to) {
-      where.createdAt = {
+      const createdAt = {
         ...(from ? { gte: from } : {}),
         ...(to ? { lte: to } : {}),
       };
+      where.createdAt = createdAt;
+      dateWhere.createdAt = createdAt;
     }
 
-    const [total, items, grouped] = await Promise.all([
+    const [total, items, grouped, completedOrders] = await Promise.all([
       this.prisma.order.count({ where }),
       this.prisma.order.findMany({
         where,
@@ -437,8 +467,16 @@ export class StaffService {
       }),
       this.prisma.order.groupBy({
         by: ['status'],
-        where: { shopId: shop.id },
+        where: dateWhere,
         _count: { _all: true },
+      }),
+      this.prisma.order.findMany({
+        where: {
+          ...dateWhere,
+          status: OrderStatus.selesai,
+          completedAt: { not: null },
+        },
+        select: { createdAt: true, completedAt: true },
       }),
     ]);
 
@@ -454,10 +492,31 @@ export class StaffService {
       statusCounts.semua += row._count._all;
     }
 
+    const prepDurations = completedOrders
+      .map((order) => {
+        if (!order.completedAt) return null;
+        const minutes =
+          (order.completedAt.getTime() - order.createdAt.getTime()) / 60000;
+        return Number.isFinite(minutes) && minutes >= 0 ? minutes : null;
+      })
+      .filter((value): value is number => value !== null);
+    const averagePrepMinutes =
+      prepDurations.length > 0
+        ? Math.round(
+            (prepDurations.reduce((sum, value) => sum + value, 0) /
+              prepDurations.length) *
+              10,
+          ) / 10
+        : null;
+
     return {
       data: items.map((order) => this.mapOrder(order)),
       meta: { page, limit, total },
-      summary: { statusCounts },
+      summary: {
+        statusCounts,
+        averagePrepMinutes,
+        generatedAt: new Date().toISOString(),
+      },
     };
   }
 
@@ -775,6 +834,45 @@ export class StaffService {
       return FinancePaymentMethod.transfer;
     }
     return null;
+  }
+
+  private async getProductSummary(shopId: string) {
+    const today = startOfDayWib();
+    const [products, adjustmentsToday] = await Promise.all([
+      this.prisma.product.findMany({
+        where: { shopId },
+        select: { stock: true, minStock: true, isActive: true },
+      }),
+      this.prisma.stockMovement.count({
+        where: {
+          shopId,
+          type: StockMovementType.ADJUST,
+          createdAt: { gte: today },
+        },
+      }),
+    ]);
+
+    let totalActive = 0;
+    let lowStock = 0;
+    let outOfStock = 0;
+    let safeStock = 0;
+
+    for (const product of products) {
+      if (product.isActive) totalActive += 1;
+      if (product.stock <= 0) outOfStock += 1;
+      else if (product.stock <= product.minStock) lowStock += 1;
+      else safeStock += 1;
+    }
+
+    return {
+      totalProducts: products.length,
+      totalActive,
+      lowStock,
+      outOfStock,
+      safeStock,
+      adjustmentsToday,
+      generatedAt: new Date(),
+    };
   }
 
   private mapProduct(product: ProductWithCategory) {
