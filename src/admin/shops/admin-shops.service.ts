@@ -4,7 +4,12 @@
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { AdminAction, NotificationType, Prisma, ShopStatus } from '@prisma/client';
+import {
+  AdminAction,
+  NotificationType,
+  Prisma,
+  ShopStatus,
+} from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { getPagination } from '../../common/utils/helpers';
 import { AdminLogService } from '../../common/services/admin-log.service';
@@ -80,28 +85,28 @@ export class AdminShopsService {
     if (!shop) throw new NotFoundException('UMKM tidak ditemukan');
 
     const [staff, products, revenueAgg, lastOrder] = await Promise.all([
-        this.prisma.user.findMany({
-          where: { staffShopId: shop.id },
-          orderBy: { createdAt: 'asc' },
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            role: true,
-            isActive: true,
-            createdAt: true,
-          },
-        }),
-        this.prisma.product.findMany({
-          where: { shopId: shop.id },
-          orderBy: { createdAt: 'desc' },
-          take: 50,
-          include: { category: { select: { id: true, name: true } } },
-        }),
-        this.prisma.order.aggregate({
-          where: { shopId: shop.id, status: 'selesai' },
-          _sum: { total: true },
-        }),
+      this.prisma.user.findMany({
+        where: { staffShopId: shop.id },
+        orderBy: { createdAt: 'asc' },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+          isActive: true,
+          createdAt: true,
+        },
+      }),
+      this.prisma.product.findMany({
+        where: { shopId: shop.id },
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+        include: { category: { select: { id: true, name: true } } },
+      }),
+      this.prisma.order.aggregate({
+        where: { shopId: shop.id, status: 'selesai' },
+        _sum: { total: true },
+      }),
       this.prisma.order.findFirst({
         where: { shopId: shop.id },
         orderBy: { createdAt: 'desc' },
@@ -250,7 +255,12 @@ export class AdminShopsService {
       await tx.adminLog.create({
         data: { adminId, action, targetType: 'SHOP', targetId: id, reason },
       });
-      const notification = this.shopStatusNotification(fresh.status, toStatus, s.name, reason);
+      const notification = this.shopStatusNotification(
+        fresh.status,
+        toStatus,
+        s.name,
+        reason,
+      );
       if (notification) {
         await notifyShopUsers(tx, {
           shopId: id,
@@ -276,7 +286,10 @@ export class AdminShopsService {
     if (to === ShopStatus.aktif) {
       return {
         type: NotificationType.shop_approved,
-        title: from === ShopStatus.nonaktif ? 'Toko diaktifkan kembali' : 'Toko disetujui',
+        title:
+          from === ShopStatus.nonaktif
+            ? 'Toko diaktifkan kembali'
+            : 'Toko disetujui',
         message: `${shopName} telah aktif dan storefront siap tayang.`,
       };
     }

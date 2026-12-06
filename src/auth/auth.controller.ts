@@ -1,4 +1,14 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, Post, Req, UseGuards, UseInterceptors } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Post,
+  Req,
+  UseGuards,
+  UseInterceptors,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { basename } from 'path';
@@ -16,7 +26,10 @@ import { OwnerService } from '../owner/owner.service';
 @ApiTags('Auth')
 @Controller('auth')
 export class AuthController {
-  constructor(private auth: AuthService, private owner: OwnerService) {}
+  constructor(
+    private auth: AuthService,
+    private owner: OwnerService,
+  ) {}
 
   @Public()
   @Throttle({ default: { limit: 10, ttl: 60000 } })
@@ -29,15 +42,26 @@ export class AuthController {
   @Public()
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post('register-owner')
-  @UseInterceptors(FileInterceptor('photo', {
-    dest: 'uploads',
-    limits: { fileSize: 2 * 1024 * 1024 },
-    fileFilter: (_req, file, callback) => {
-      const ok = file.mimetype === 'image/jpeg' || file.mimetype === 'image/png';
-      callback(ok ? null : new BadRequestException('Foto harus berupa JPG atau PNG.'), ok);
-    },
-  }))
-  register(@Req() req: Request & { file?: any }, @Body() dto: RegisterOwnerDto) {
+  @UseInterceptors(
+    FileInterceptor('photo', {
+      dest: 'uploads',
+      limits: { fileSize: 2 * 1024 * 1024 },
+      fileFilter: (_req, file, callback) => {
+        const ok =
+          file.mimetype === 'image/jpeg' || file.mimetype === 'image/png';
+        callback(
+          ok
+            ? null
+            : new BadRequestException('Foto harus berupa JPG atau PNG.'),
+          ok,
+        );
+      },
+    }),
+  )
+  register(
+    @Req() req: Request & { file?: any },
+    @Body() dto: RegisterOwnerDto,
+  ) {
     const file = req.file;
     const photoUrl = file ? basename(file.path) : dto.photoUrl;
     return this.owner.register({ ...dto, photoUrl });

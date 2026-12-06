@@ -1,4 +1,9 @@
-import { NotificationType, Prisma, PrismaClient, UserRole } from '@prisma/client';
+import {
+  NotificationType,
+  Prisma,
+  PrismaClient,
+  UserRole,
+} from '@prisma/client';
 
 type DbClient = Prisma.TransactionClient | PrismaClient;
 
@@ -23,7 +28,11 @@ export async function notifyShopUsers(
     if (shop) recipients.add(shop.ownerId);
     if (params.includeStaff) {
       const staff = await db.user.findMany({
-        where: { staffShopId: params.shopId, role: UserRole.STAFF, isActive: true },
+        where: {
+          staffShopId: params.shopId,
+          role: UserRole.STAFF,
+          isActive: true,
+        },
         select: { id: true },
       });
       staff.forEach((member) => recipients.add(member.id));
@@ -55,7 +64,10 @@ export async function notifyLowStock(
   },
 ) {
   if (params.minStock <= 0) return;
-  if (!(params.stockBefore > params.minStock && params.stockAfter <= params.minStock)) return;
+  if (!(
+    params.stockBefore > params.minStock && params.stockAfter <= params.minStock
+  ))
+    return;
   const existing = await db.notification.count({
     where: {
       shopId: params.shopId,

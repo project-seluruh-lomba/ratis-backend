@@ -70,7 +70,8 @@ export class OwnerShopService {
     if (dto.shopName !== undefined) data.name = dto.shopName.trim();
     if (dto.phone !== undefined) data.phone = dto.phone.trim();
     if (dto.address !== undefined) data.address = dto.address.trim();
-    if (dto.description !== undefined) data.description = dto.description.trim();
+    if (dto.description !== undefined)
+      data.description = dto.description.trim();
     if (dto.photoUrl !== undefined) data.photoUrl = dto.photoUrl.trim() || null;
     if (dto.nib !== undefined) data.nib = dto.nib;
 

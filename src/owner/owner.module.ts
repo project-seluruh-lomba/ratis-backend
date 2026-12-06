@@ -12,7 +12,8 @@ import { AdminLogService } from '../common/services/admin-log.service';
       useFactory: (config: ConfigService) => ({
         secret: config.getOrThrow<string>('JWT_SECRET'),
         signOptions: {
-          expiresIn: (config.get<string>('JWT_EXPIRES_IN') ?? '8h') as unknown as any,
+          expiresIn: (config.get<string>('JWT_EXPIRES_IN') ??
+            '8h') as unknown as any,
         },
       }),
     }),

@@ -37,7 +37,11 @@ export class AuthService {
       if (!user.staffShopId || !user.staffShop) {
         throw new ForbiddenException('Akun staf belum terhubung ke toko');
       }
-    } else if (user.role !== UserRole.OWNER && user.role !== UserRole.ADMIN) {
+    } else if (
+      user.role !== UserRole.OWNER &&
+      user.role !== UserRole.ADMIN &&
+      user.role !== UserRole.CUSTOMER
+    ) {
       throw new ForbiddenException('Role ini belum didukung untuk login web');
     }
 
