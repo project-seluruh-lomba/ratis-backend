@@ -9,6 +9,8 @@ import {
   Max,
   MaxLength,
   Min,
+  MinLength,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 
@@ -34,20 +36,23 @@ export class CreateOrderDto {
   items!: CreateOrderItemDto[];
 
   @IsOptional()
-  @IsIn(['ambil', 'antar'])
+  @IsIn(['ambil', 'antar'], { message: 'Tujuan pemesanan tidak valid' })
   fulfillment?: 'ambil' | 'antar';
 
-  @IsOptional()
-  @IsString()
-  @MaxLength(300)
+  @ValidateIf((dto: CreateOrderDto) => dto.fulfillment === 'antar')
+  @IsString({ message: 'Alamat wajib diisi untuk pengiriman' })
+  @MinLength(10, { message: 'Alamat minimal 10 karakter' })
+  @MaxLength(300, { message: 'Alamat maksimal 300 karakter' })
   address?: string;
 
   @IsOptional()
   @IsString()
-  @MaxLength(300)
+  @MaxLength(300, { message: 'Catatan maksimal 300 karakter' })
   note?: string;
 
   @IsOptional()
-  @IsString()
-  paymentMethod?: string;
+  @IsIn(['Tunai', 'Transfer Bank'], {
+    message: 'Metode pembayaran tidak valid',
+  })
+  paymentMethod?: 'Tunai' | 'Transfer Bank';
 }

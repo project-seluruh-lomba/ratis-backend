@@ -65,6 +65,7 @@ export class StorefrontService {
         slug: true,
         description: true,
         address: true,
+        phone: true,
         photoUrl: true,
         products: {
           where: { isActive: true },
@@ -72,8 +73,11 @@ export class StorefrontService {
           select: {
             id: true,
             name: true,
+            description: true,
             price: true,
             stock: true,
+            stockUnit: true,
+            minStock: true,
             category: { select: { id: true, name: true, slug: true } },
           },
         },
@@ -98,7 +102,15 @@ export class StorefrontService {
       if (!customer) throw new NotFoundException('Pelanggan tidak ditemukan');
       const shop = await tx.shop.findUnique({
         where: { slug: dto.shopSlug },
-        select: { id: true, name: true, status: true, ownerId: true },
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+          phone: true,
+          address: true,
+          status: true,
+          ownerId: true,
+        },
       });
       if (!shop) throw new NotFoundException('Toko tidak ditemukan');
       if (shop.status !== ShopStatus.aktif)
@@ -140,6 +152,11 @@ export class StorefrontService {
         throw new BadRequestException('Pesanan tidak berisi produk');
 
       const code = await this.nextOrderCode(tx);
+      const fulfillment = dto.fulfillment ?? 'ambil';
+      const address =
+        fulfillment === 'antar' ? (dto.address?.trim() ?? null) : null;
+      const note = dto.note?.trim() || null;
+      const paymentMethod = dto.paymentMethod ?? 'Transfer Bank';
       const order = await tx.order.create({
         data: {
           code,
@@ -147,11 +164,11 @@ export class StorefrontService {
           customerId,
           customerName: customer.name,
           customerPhone: customer.phone ?? null,
-          fulfillment: (dto as any).fulfillment || 'ambil',
-          address: (dto as any).address || null,
-          note: (dto as any).note || null,
-          paymentMethod: (dto as any).paymentMethod || 'Transfer Bank',
-          paymentStatus: (dto as any).paymentStatus || 'belum',
+          fulfillment,
+          address,
+          note,
+          paymentMethod,
+          paymentStatus: 'belum',
           total,
           status: OrderStatus.pending,
           source: 'storefront',
@@ -214,21 +231,42 @@ export class StorefrontService {
         includeStaff: true,
       });
 
+      const productById = new Map(products.map((item) => [item.id, item]));
       return {
         data: {
           id: order.id,
           code: order.code,
-          shop: { id: shop.id, name: shop.name },
+          shop: {
+            id: shop.id,
+            name: shop.name,
+            slug: shop.slug,
+            phone: shop.phone,
+            address: shop.address,
+          },
+          fulfillment: order.fulfillment,
+          address: order.address,
+          note: order.note,
+          paymentMethod: order.paymentMethod,
+          paymentStatus: order.paymentStatus,
+          customerName: order.customerName,
+          customerPhone: order.customerPhone,
           total: order.total,
           status: order.status,
           createdAt: order.createdAt,
-          items: order.items.map((item) => ({
-            id: item.id,
-            name: item.productName,
-            qty: item.quantity,
-            unitPrice: item.unitPrice,
-            subtotal: item.quantity * item.unitPrice,
-          })),
+          items: order.items.map((item) => {
+            const product = item.productId
+              ? productById.get(item.productId)
+              : undefined;
+            return {
+              id: item.id,
+              productId: item.productId,
+              name: item.productName,
+              quantity: item.quantity,
+              unitPrice: item.unitPrice,
+              subtotal: item.quantity * item.unitPrice,
+              stockUnit: product?.stockUnit ?? 'pcs',
+            };
+          }),
         },
       };
     });
