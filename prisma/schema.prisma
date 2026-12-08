@@ -112,6 +112,8 @@ model User {
   stockMovements      StockMovement[]      @relation("StockMovementActor")
   financeTransactions FinanceTransaction[] @relation("FinanceCreatedBy")
   notifications       Notification[]       @relation("UserNotifications")
+  conversations       Conversation[]       @relation("CustomerConversations")
+  chatMessages        ChatMessage[]        @relation("ChatMessageSender")
 
   @@index([role, isActive])
   @@index([staffShopId])
@@ -147,6 +149,7 @@ model Shop {
   stockMovements      StockMovement[]
   financeTransactions FinanceTransaction[]
   notifications       Notification[]
+  conversations       Conversation[]
 
   @@index([status])
   @@index([createdAt])
@@ -360,4 +363,37 @@ model Notification {
 
   @@index([userId, isRead, createdAt])
   @@index([shopId, createdAt])
+}
+
+model Conversation {
+  id                 String    @id @default(cuid())
+  shopId             String
+  customerId         String
+  customerLastReadAt DateTime?
+  ownerLastReadAt    DateTime?
+  lastMessageAt      DateTime  @default(now())
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  shop     Shop          @relation(fields: [shopId], references: [id])
+  customer User          @relation("CustomerConversations", fields: [customerId], references: [id])
+  messages ChatMessage[]
+
+  @@unique([shopId, customerId])
+  @@index([shopId, lastMessageAt])
+  @@index([customerId, lastMessageAt])
+}
+
+model ChatMessage {
+  id             String   @id @default(cuid())
+  conversationId String
+  senderId       String
+  body           String   @db.Text
+  createdAt      DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User         @relation("ChatMessageSender", fields: [senderId], references: [id])
+
+  @@index([conversationId, createdAt])
+  @@index([senderId])
 }

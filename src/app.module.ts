@@ -19,6 +19,7 @@ import { AdminLogsModule } from './admin/logs/admin-logs.module';
 import { OwnerModule } from './owner/owner.module';
 import { StaffModule } from './staff/staff.module';
 import { StorefrontModule } from './storefront/storefront.module';
+import { ChatModule } from './chat/chat.module';
 import { HealthModule } from './health/health.module';
 
 @Module({
@@ -49,6 +50,7 @@ import { HealthModule } from './health/health.module';
     OwnerModule,
     StaffModule,
     StorefrontModule,
+    ChatModule,
   ],
   controllers: [AppController],
   providers: [
