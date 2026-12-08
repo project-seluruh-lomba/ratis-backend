@@ -9,6 +9,7 @@ import {
   OrderStatus,
   Prisma,
   ShopStatus,
+  StockMovementType,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import {
@@ -17,6 +18,7 @@ import {
   parseDateStartWib,
 } from '../common/utils/helpers';
 import { notifyLowStock, notifyShopUsers } from '../common/utils/notifications';
+import { CancelOrderDto } from './dto/cancel-order.dto';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { MyOrdersQueryDto } from './dto/my-orders-query.dto';
 
@@ -357,6 +359,108 @@ export class StorefrontService {
     });
     if (!order) throw new NotFoundException('Pesanan tidak ditemukan');
     return { data: this.mapCustomerOrder(order, true) };
+  }
+
+  async cancelMyOrder(
+    customerId: string,
+    orderId: string,
+    dto: CancelOrderDto,
+  ) {
+    const cancelReason = dto.cancelReason?.trim() || null;
+    return this.prisma.$transaction(async (tx) => {
+      const order = await tx.order.findFirst({
+        where: { id: orderId, customerId },
+        include: { items: true },
+      });
+      if (!order) throw new NotFoundException('Pesanan tidak ditemukan');
+      if (order.status !== OrderStatus.pending) {
+        throw new ConflictException(
+          'Pesanan sudah diproses atau dibatalkan. Muat ulang detail pesanan.',
+        );
+      }
+
+      const claimed = await tx.order.updateMany({
+        where: { id: order.id, status: OrderStatus.pending },
+        data: {
+          status: OrderStatus.dibatalkan,
+          cancelledAt: new Date(),
+          cancelReason,
+        },
+      });
+      if (claimed.count === 0) {
+        throw new ConflictException(
+          'Pesanan sudah diproses atau dibatalkan. Muat ulang detail pesanan.',
+        );
+      }
+
+      for (const item of order.items) {
+        if (!item.productId) continue;
+        const product = await tx.product.findUnique({
+          where: { id: item.productId },
+          select: { id: true, stock: true },
+        });
+        if (!product) continue;
+        await tx.product.update({
+          where: { id: product.id },
+          data: { stock: { increment: item.quantity } },
+        });
+        await tx.stockMovement.create({
+          data: {
+            shopId: order.shopId,
+            productId: product.id,
+            orderId: order.id,
+            type: StockMovementType.IN,
+            delta: item.quantity,
+            stockBefore: product.stock,
+            stockAfter: product.stock + item.quantity,
+            reason: `Pembatalan ${order.code}`,
+            note: cancelReason,
+            actorId: customerId,
+          },
+        });
+      }
+
+      await tx.orderStatusHistory.create({
+        data: {
+          orderId: order.id,
+          fromStatus: OrderStatus.pending,
+          toStatus: OrderStatus.dibatalkan,
+          note: cancelReason ?? 'Dibatalkan pelanggan',
+          changedById: customerId,
+        },
+      });
+
+      await notifyShopUsers(tx, {
+        shopId: order.shopId,
+        type: NotificationType.order_cancelled,
+        title: 'Pesanan dibatalkan pelanggan',
+        message: `Pesanan ${order.code} dibatalkan oleh ${order.customerName}.`,
+        data: {
+          orderId: order.id,
+          orderCode: order.code,
+          source: 'storefront',
+        },
+        includeStaff: true,
+      });
+
+      const updated = await tx.order.findUnique({
+        where: { id: order.id },
+        include: {
+          items: true,
+          shop: {
+            select: {
+              id: true,
+              name: true,
+              slug: true,
+              phone: true,
+              address: true,
+            },
+          },
+        },
+      });
+      if (!updated) throw new NotFoundException('Pesanan tidak ditemukan');
+      return { data: this.mapCustomerOrder(updated) };
+    });
   }
 
   private mapCustomerOrder(order: CustomerOrderPayload, withHistory = false) {

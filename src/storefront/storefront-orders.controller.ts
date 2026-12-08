@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Param,
+  Patch,
   Post,
   Query,
   UseGuards,
@@ -15,6 +16,7 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { AuthUser } from '../common/decorators/current-user.decorator';
 import { StorefrontService } from './storefront.service';
+import { CancelOrderDto } from './dto/cancel-order.dto';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { MyOrdersQueryDto } from './dto/my-orders-query.dto';
 
@@ -42,5 +44,14 @@ export class StorefrontOrdersController {
   @Get('me/:id')
   getMyOrder(@CurrentUser() user: AuthUser, @Param('id') id: string) {
     return this.service.getMyOrder(user.id, id);
+  }
+
+  @Patch('me/:id/cancel')
+  cancelMyOrder(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body() dto: CancelOrderDto,
+  ) {
+    return this.service.cancelMyOrder(user.id, id, dto);
   }
 }
