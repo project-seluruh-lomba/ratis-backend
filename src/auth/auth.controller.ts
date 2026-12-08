@@ -16,6 +16,7 @@ import type { Request } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
+import { RegisterCustomerDto } from './dto/register-customer.dto';
 import { RegisterOwnerDto } from './dto/register.dto';
 import { Public } from '../common/decorators/public.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -65,6 +66,13 @@ export class AuthController {
     const file = req.file;
     const photoUrl = file ? basename(file.path) : dto.photoUrl;
     return this.owner.register({ ...dto, photoUrl });
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Post('register-customer')
+  registerCustomer(@Body() dto: RegisterCustomerDto) {
+    return this.auth.registerCustomer(dto);
   }
 
   @ApiBearerAuth()

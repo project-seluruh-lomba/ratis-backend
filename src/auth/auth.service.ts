@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Injectable,
@@ -9,6 +10,7 @@ import { Prisma, ShopStatus, UserRole } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { PrismaService } from '../prisma/prisma.service';
 import { LoginDto } from './dto/login.dto';
+import { RegisterCustomerDto } from './dto/register-customer.dto';
 import { RegisterOwnerDto } from './dto/register.dto';
 import { AdminLogService } from '../common/services/admin-log.service';
 import { slugify } from '../common/utils/helpers';
@@ -82,6 +84,8 @@ export class AuthService {
         name: user.name,
         email: user.email,
         role: user.role,
+        phone: user.phone,
+        isActive: user.isActive,
         ...(user.role === UserRole.STAFF ? { staffRole: user.staffRole } : {}),
       },
       ...(shop
@@ -164,6 +168,51 @@ export class AuthService {
       role: created.user.role,
     });
     return { accessToken, user: created.user, shop: created.shop };
+  }
+
+  async registerCustomer(dto: RegisterCustomerDto) {
+    if (dto.password !== dto.confirmPassword) {
+      throw new BadRequestException('Konfirmasi password tidak sama');
+    }
+
+    const email = dto.email.trim().toLowerCase();
+    const existing = await this.prisma.user.findUnique({ where: { email } });
+    if (existing) throw new ConflictException('Email sudah terdaftar');
+
+    const passwordHash = await bcrypt.hash(dto.password, 10);
+    const user = await this.prisma.user
+      .create({
+        data: {
+          name: dto.name.trim(),
+          email,
+          passwordHash,
+          phone: dto.phone.trim(),
+          role: UserRole.CUSTOMER,
+        },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          phone: true,
+          role: true,
+          isActive: true,
+        },
+      })
+      .catch((error) => {
+        if (
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === 'P2002'
+        ) {
+          throw new ConflictException('Email sudah terdaftar');
+        }
+        throw error;
+      });
+
+    const accessToken = await this.jwt.signAsync({
+      sub: user.id,
+      role: user.role,
+    });
+    return { accessToken, user };
   }
 
   private async uniqueShopSlug(base: string) {
