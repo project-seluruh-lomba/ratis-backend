@@ -1,4 +1,12 @@
-import { Body, Controller, Post, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -8,6 +16,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { AuthUser } from '../common/decorators/current-user.decorator';
 import { StorefrontService } from './storefront.service';
 import { CreateOrderDto } from './dto/create-order.dto';
+import { MyOrdersQueryDto } from './dto/my-orders-query.dto';
 
 @ApiTags('Public - Orders')
 @ApiBearerAuth()
@@ -20,5 +29,18 @@ export class StorefrontOrdersController {
   @Post()
   createOrder(@CurrentUser() user: AuthUser, @Body() dto: CreateOrderDto) {
     return this.service.createOrder(user.id, dto);
+  }
+
+  @Get('me')
+  listMyOrders(
+    @CurrentUser() user: AuthUser,
+    @Query() query: MyOrdersQueryDto,
+  ) {
+    return this.service.listMyOrders(user.id, query);
+  }
+
+  @Get('me/:id')
+  getMyOrder(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.service.getMyOrder(user.id, id);
   }
 }

@@ -11,9 +11,31 @@ import {
   ShopStatus,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { getPagination } from '../common/utils/helpers';
+import {
+  getPagination,
+  parseDateEndWib,
+  parseDateStartWib,
+} from '../common/utils/helpers';
 import { notifyLowStock, notifyShopUsers } from '../common/utils/notifications';
 import { CreateOrderDto } from './dto/create-order.dto';
+import { MyOrdersQueryDto } from './dto/my-orders-query.dto';
+
+type CustomerOrderPayload = Prisma.OrderGetPayload<{
+  include: { items: true };
+}> & {
+  shop?: {
+    id: string;
+    name: string;
+    slug: string;
+    phone: string | null;
+    address: string | null;
+  } | null;
+  statusHistories?: Array<
+    Prisma.OrderStatusHistoryGetPayload<Record<string, never>> & {
+      changedBy?: { id: string; name: string } | null;
+    }
+  >;
+};
 
 @Injectable()
 export class StorefrontService {
@@ -270,6 +292,115 @@ export class StorefrontService {
         },
       };
     });
+  }
+
+  async listMyOrders(customerId: string, query: MyOrdersQueryDto) {
+    const { page, limit, skip, take } = getPagination(query.page, query.limit);
+    const where: Prisma.OrderWhereInput = { customerId };
+    if (query.status && query.status !== 'semua') where.status = query.status;
+    if (query.q?.trim()) where.code = { contains: query.q.trim() };
+    const from = parseDateStartWib(query.from);
+    const to = parseDateEndWib(query.to);
+    if (from || to) {
+      where.createdAt = {
+        ...(from ? { gte: from } : {}),
+        ...(to ? { lte: to } : {}),
+      };
+    }
+
+    const [total, orders] = await this.prisma.$transaction([
+      this.prisma.order.count({ where }),
+      this.prisma.order.findMany({
+        where,
+        skip,
+        take,
+        orderBy: { createdAt: 'desc' },
+        include: {
+          items: true,
+          shop: {
+            select: {
+              id: true,
+              name: true,
+              slug: true,
+              phone: true,
+              address: true,
+            },
+          },
+        },
+      }),
+    ]);
+    return {
+      data: orders.map((order) => this.mapCustomerOrder(order)),
+      meta: { page, limit, total },
+    };
+  }
+
+  async getMyOrder(customerId: string, orderId: string) {
+    const order = await this.prisma.order.findFirst({
+      where: { id: orderId, customerId },
+      include: {
+        items: true,
+        shop: {
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            phone: true,
+            address: true,
+          },
+        },
+        statusHistories: {
+          orderBy: { createdAt: 'asc' },
+          include: { changedBy: { select: { id: true, name: true } } },
+        },
+      },
+    });
+    if (!order) throw new NotFoundException('Pesanan tidak ditemukan');
+    return { data: this.mapCustomerOrder(order, true) };
+  }
+
+  private mapCustomerOrder(order: CustomerOrderPayload, withHistory = false) {
+    const items = order.items.map((item) => ({
+      id: item.id,
+      productId: item.productId,
+      name: item.productName,
+      quantity: item.quantity,
+      unitPrice: item.unitPrice,
+      subtotal: item.quantity * item.unitPrice,
+      note: item.note || null,
+    }));
+    return {
+      id: order.id,
+      code: order.code,
+      createdAt: order.createdAt,
+      completedAt: order.completedAt ?? null,
+      cancelledAt: order.cancelledAt ?? null,
+      shop: order.shop ?? null,
+      customerName: order.customerName,
+      customerPhone: order.customerPhone || null,
+      fulfillment: order.fulfillment,
+      address: order.address || null,
+      note: order.note || null,
+      items,
+      itemCount: items.reduce((sum, item) => sum + item.quantity, 0),
+      total: order.total,
+      paymentMethod: order.paymentMethod,
+      paymentStatus: order.paymentStatus,
+      status: order.status,
+      cancelReason: order.cancelReason || null,
+      ...(withHistory
+        ? {
+            statusHistory: (order.statusHistories || []).map((history) => ({
+              id: history.id,
+              fromStatus: history.fromStatus,
+              toStatus: history.toStatus,
+              note: history.note,
+              changedBy: history.changedBy ?? null,
+              createdAt: history.createdAt,
+            })),
+          }
+        : {}),
+    };
   }
 
   private async nextOrderCode(tx: Prisma.TransactionClient): Promise<string> {
