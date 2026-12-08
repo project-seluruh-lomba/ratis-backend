@@ -27,11 +27,11 @@ Satu akun pelanggan hanya melihat dan mengelola datanya sendiri. Akun pelanggan 
 
 Bagian ini mencatat kenyataan kode agar PRD tidak menganggap backend sudah penuh. Bagian ini bersifat sementara: perbarui atau hapus setelah tahap B1 sampai B6 (bagian 15.1) selesai. Halaman UI pelanggan dispesifikasikan di bawah sebagai target; backend perlu ditambah sesuai bagian 11.
 
-- Frontend saat ini hanya memiliki panel admin, pemilik, dan staf. Belum ada halaman pelanggan; rute `/` mengarah ke halaman login staf. PRD ini mendahului pembuatan UI role pelanggan; setelah revisi ini `/` menjadi storefront publik dan login semua role dipindah ke `/masuk` (bagian 9.0).
+- **Frontend pelanggan sudah tersedia** (storefront `/`, `/masuk`, `/daftar`, toko, produk, keranjang, checkout, konfirmasi, profil, dan chat `/pelanggan/chat`), tetapi belum semuanya tersambung ke backend pelanggan yang lengkap.
 - Backend sudah menyediakan storefront publik `GET /public/shops`, `GET /public/shops/:slug`, `GET /public/categories`, dan `POST /orders` untuk role `CUSTOMER`.
-- **Login pelanggan belum didukung:** `POST /auth/login` saat ini menolak role `CUSTOMER` dengan pesan "Role ini belum didukung untuk login web". Target PRD: pelanggan dapat login.
+- **Login pelanggan sudah didukung:** `POST /auth/login` saat ini sudah mengizinkan role `CUSTOMER`; respons login belum mengembalikan `phone` (dipakai sesi frontend) sehingga perlu dilengkapi.
 - **Registrasi pelanggan belum ada:** satu-satunya endpoint registrasi publik saat ini adalah `POST /auth/register-owner`. Target PRD menambah `POST /auth/register-customer`.
-- **`POST /orders` hanya menerima `shopSlug` dan `items`:** ValidationPipe global memakai `whitelist` + `forbidNonWhitelisted`, dan `CreateOrderDto` belum mendeklarasikan `fulfillment`, `address`, `note`, `paymentMethod`, padahal service membacanya (service juga membaca `paymentStatus`). Target PRD menambah `fulfillment`, `address`, `note`, dan `paymentMethod` ke DTO, **tanpa** `paymentStatus`: nilai itu diisi server (`belum`) dan hanya toko yang boleh mengubahnya, agar pelanggan tidak bisa menandai pesanannya sendiri sebagai lunas. Penambahan harus sinkron antara DTO dan service. Kolom tujuan sudah ada di model `orders` (`fulfillment`, `address`, `note`, `paymentMethod`, `paymentStatus`).
+- **`CreateOrderDto` sudah mendeklarasikan `fulfillment`, `address`, `note`, dan `paymentMethod`** (tanpa `paymentStatus`). Sisa pekerjaan: validasi `address` wajib saat `antar`, whitelist `paymentMethod`, service tidak lagi membaca `paymentStatus` dari request (selalu `belum`), dan respons pembuatan pesanan dilengkapi agar sesuai halaman konfirmasi. Kolom tujuan sudah ada di model `orders` (`fulfillment`, `address`, `note`, `paymentMethod`, `paymentStatus`).
 - **Daftar dan detail pesanan pelanggan, pembatalan pelanggan, dan notifikasi pelanggan belum diekspos:** transisi `pending -> dibatalkan` oleh pelanggan diizinkan aturan bisnis dan PRD staf, tetapi endpoint khusus pelanggan belum ada. Target PRD di bagian 11.
 - **Cakupan order publik saat ini bersifat "toko harus `aktif`", produk `isActive`, stok diperiksa dalam transaksi**, sejalan dengan PRD pemilik dan staf.
 
@@ -50,6 +50,8 @@ Setiap tujuan pelanggan punya ukuran yang dapat dicek saat pengujian dan saat ju
 | Notifikasi cepat | Waktu notifikasi perubahan status muncul saat aplikasi terbuka | Kurang dari 30 detik | Uji manual |
 | Nyaman di ponsel | Semua aksi Must dapat dilakukan pada layar 390 px | Lulus | Uji manual browser mobile |
 | Kecepatan | Waktu muat halaman toko dan riwayat pesanan saat backend aktif | Kurang dari 3 detik | Tab Network di browser |
+| Pembayaran online aman (rencana v3) | Kecocokan status pembayaran Midtrans dengan `paymentStatus` pesanan dan nominal | 100% | Uji sandbox Midtrans + kirim webhook duplikat |
+| Chat aman (rencana v3) | Pesan berisi kontak pribadi, kata kasar, atau lampiran gambar/video | 100% diblokir | Uji kirim pola nomor, kata kasar, dan field lampiran |
 
 ## 3. Pengguna dan hak akses
 
@@ -100,15 +102,17 @@ Akun pelanggan dibuat melalui registrasi publik. Menelusuri toko, mencari produk
 - Notifikasi dalam aplikasi untuk pelanggan tentang perubahan status pesanannya.
 - Profil pelanggan: melihat dan mengubah nama serta nomor HP; mengganti kata sandi (Could); alamat tersimpan (Could).
 - Halaman UI role pelanggan sesuai bagian 9, termasuk state loading/kosong/error, toast, dialog konfirmasi, format Rupiah, waktu WIB, dan responsif mobile-first.
+- Pembayaran online opsional melalui Midtrans (rencana v3, P16 di bagian 6). Pembayaran manual (tunai/transfer langsung ke toko) tetap menjadi default dan tetap tersedia.
+- Chat pelanggan–pemilik berbasis teks dengan moderasi privasi (rencana v3, P17 di bagian 6). UI pelanggan dan endpoint chat dasar sudah ada; moderasi kontak pribadi, kata kasar, dan larangan lampiran belum ada.
 
 ### 4.2 Di luar lingkup
 
-- Pembayaran online, payment gateway, escrow, penarikan dana, pengembalian dana otomatis, verifikasi pembayaran otomatis, dan komisi platform.
+- Untuk v2, pembayaran tetap manual (tunai atau transfer langsung ke toko). Pembayaran online via Midtrans direncanakan pada v3 (P16 di bagian 6); escrow, penarikan dana, pengembalian dana otomatis, verifikasi pembayaran manual oleh platform, dan komisi platform tetap di luar lingkup.
 - Pembatalan pesanan setelah `diproses`, pesanan `selesai`, atau `dibatalkan`; tidak ada pengembalian dana.
 - Mengubah item, harga, atau total pesanan setelah pesanan dibuat.
 - Pembuatan pesanan manual dari panel toko (hanya kasir pemilik, mengikuti PRD pemilik); staf tidak membuat pesanan. Pesanan pelanggan hanya dibuat melalui storefront dan checkout.
 - Pengiriman otomatis, integrasi kurir, pelacakan pengiriman real-time, pajak, dan promo/voucher.
-- Ulasan, rating, komentar, chat, wishlist/favorit (Could pada versi lanjutan), dan program loyalitas.
+- Ulasan, rating, komentar, wishlist/favorit, dan program loyalitas. Chat pelanggan–pemilik sudah ada di produk dan dijadwalkan mendapat moderasi privasi pada v3 (P17 di bagian 6).
 - Notifikasi email atau WhatsApp otomatis; notifikasi hanya di dalam aplikasi.
 - Menyatukan keranjang dari banyak toko menjadi satu pesanan; satu pesanan hanya untuk satu toko.
 - Registrasi pelanggan oleh admin, pemilik, atau staf; akun role lain mengikuti PRD masing-masing.
@@ -164,6 +168,8 @@ Prioritas memakai skema MoSCoW: Must (wajib ada untuk lomba), Should (sangat dii
 | P13 | Alamat tersimpan | Sebagai pelanggan, saya menyimpan alamat agar checkout lebih cepat | Profil saya / Checkout | Could |
 | P14 | Pesan ulang | Sebagai pelanggan, saya memesan ulang produk dari pesanan lama bila masih tersedia | Detail pesanan | Could |
 | P15 | Cari produk lintas toko | Sebagai pelanggan, saya mencari produk dari semua toko aktif tanpa membuka toko satu per satu | Beranda / storefront | Could |
+| P16 | Pembayaran online Midtrans (rencana v3) | Sebagai pelanggan, saya bisa membayar pesanan secara online agar tidak perlu transfer manual | Checkout / Status pembayaran | Could (menunggu setup Midtrans) |
+| P17 | Chat pelanggan–pemilik dengan moderasi (rencana v3) | Sebagai pelanggan, saya bisa chat teks dengan pemilik tanpa membagikan kontak pribadi atau konten terlarang | Chat pelanggan / Chat pemilik | Should |
 
 ## 6. Spesifikasi fungsional per fitur
 
@@ -288,6 +294,36 @@ Prioritas memakai skema MoSCoW: Must (wajib ada untuk lomba), Should (sangat dii
 - **Kasus tepi:** tanpa hasil menampilkan pesan kosong dengan tombol Reset; backend lambat menampilkan kerangka loading.
 - **Kondisi implementasi:** belum ada endpoint; perlu `GET /public/products` (query `q`, `category`, `page`, `limit`). Tanpa P15, pencarian produk hanya tersedia di halaman toko (P4).
 
+### P16 Pembayaran online via Midtrans (rencana v3)
+
+> **Status:** belum diimplementasikan dan belum disetup (akun/kredensial Midtrans belum tersedia). Pembayaran manual (tunai/transfer langsung ke toko) tetap menjadi default. Fitur ini diaktifkan hanya bila konfigurasi Midtrans tersedia.
+
+- **Deskripsi:** pelanggan dapat memilih pembayaran online melalui Midtrans Snap saat checkout. Ratis tetap mencatat pesanan, tetapi status pembayaran dikelola melalui transaksi Midtrans dan webhook.
+- **Metode pembayaran:** `Tunai` (manual, default), `Transfer Bank` (manual, default), dan `Online` (Midtrans, opsional). Opsi `Online` disembunyikan di UI dan ditolak 400 bila `MIDTRANS_SERVER_KEY` belum dikonfigurasi.
+- **Alur sukses:** pelanggan memilih `Online` → backend membuat pesanan `pending` dengan `paymentStatus = menunggu` lalu membuat transaksi Snap dengan `order_id` unik (mis. `RTS-YYYYMMDD-XXXX`), `gross_amount` = total pesanan dari server, `customer_details`, dan `item_details` → backend menyimpan `payments` → mengembalikan `snapToken`/`redirectUrl` → pelanggan membayar di popup/redirect Midtrans → webhook Midtrans masuk → backend memverifikasi signature dan mengubah `paymentStatus` secara idempoten → pelanggan menerima notifikasi.
+- **Pemetaan status Midtrans:** `pending` → `menunggu`; `capture`/`settlement` (fraud `accept`) → `dibayar`; `deny`/`cancel` → `gagal`; `expire` → `expired`; `refund`/`partial_refund` → `refund`; fraud `challenge` → `menunggu` (perlu review manual di dashboard Midtrans).
+- **Penting:** pembayaran **tidak mengubah status pesanan** (`pending`/`diproses`/`selesai`/`dibatalkan`). Status pesanan tetap dikendalikan pemilik/staf. Pembayaran hanya mengubah `paymentStatus`.
+- **Alur gagal:** nominal tidak cocok 400; pesanan bukan milik pelanggan 403/404; pesanan sudah final (`selesai`/`dibatalkan`) 409; Midtrans belum dikonfigurasi 400; webhook dengan signature salah 401; webhook duplikat tidak mengubah apa pun (200 idempoten).
+- **Kasus tepi:** pelanggan menutup popup sebelum membayar (pesanan tetap `pending`, `paymentStatus = menunggu`; bisa membuka ulang atau membatalkan pesanan); transaksi `expired` lalu pelanggan memilih online lagi (transaksi baru dibuat dengan `order_id` berbeda); pesanan dibatalkan sebelum dibayar → transaksi Midtrans di-expire/cancel; pesanan dibatalkan/refund setelah dibayar → refund manual lewat dashboard Midtrans, di luar sistem.
+- **Keamanan:** `serverKey` hanya di environment variable; webhook publik tanpa JWT tetapi wajib memverifikasi `signature_key = SHA512(order_id + status_code + gross_amount + serverKey)`; nominal dan `order_id` tidak dipercaya dari klien; idempotensi berdasarkan `transaction_id`/status; secret tidak pernah dikirim ke frontend.
+- **Data tersimpan:** tabel `payments` (lihat bagian 12) mencatat provider, `orderId`, `midtransOrderId`, `snapToken`, `transactionId`, metode, status, nominal, waktu bayar/kedaluwarsa, dan payload webhook terakhir untuk audit.
+
+### P17 Chat pelanggan–pemilik dengan moderasi privasi (rencana v3)
+
+> **Status:** UI frontend (`/pelanggan/chat`) dan backend dasar (`/customer/chat/...`, `/owner/chat/...`) sudah ada. Yang belum ada adalah moderasi privasi dan larangan lampiran. PRD ini menetapkan aturan targetnya.
+
+- **Deskripsi:** chat berbasis **teks saja** antara pelanggan dan pemilik toko. Tujuan utamanya komunikasi seputar pesanan/produk, bukan bertukar kontak pribadi. Berlaku dua arah (pelanggan dan pemilik).
+- **Larangan kontak pribadi:** pesan yang berisi nomor telepon/WhatsApp, tautan kontak pribadi, atau ajakan menghubungi di luar Ratis **diblokir** sebelum disimpan. Deteksi dilakukan setelah normalisasi teks (huruf kecil, hapus spasi/tanda baca/karakter nol-lebar, dan normalisasi ejaan seperti `nol delapan`, `zero eight`, atau angka yang disamarkan). Pesan yang diblokir tidak masuk riwayat percakapan dan tidak boleh dikirim ke lawan bicara.
+- **Pesan sistem:** saat pesan diblokir, pelanggan menerima respons 400 dengan kode `CHAT_CONTACT_BLOCKED` beserta pesan: "Demi keamanan, dilarang membagikan nomor telepon/WhatsApp atau kontak pribadi di chat. Transaksi dan komunikasi dilakukan melalui Ratis." Selain itu, UI menampilkan banner peringatan satu kali per percakapan: "Dilarang membagikan kontak pribadi, mengirim gambar/video, atau berkata kasar. Pelanggaran dapat menyebabkan pembatasan akun."
+- **Larangan pelecehan dan ujaran kasar:** kata kasar, ancaman, pelecehan, dan konten seksual diblokir/ditandai menggunakan daftar kata (bahasa Indonesia + Inggris) dengan normalisasi (leetspeak, spasi, tanda baca). Pesan diblokir dengan kode `CHAT_ABUSE_BLOCKED` dan pesan sistem yang jelas.
+- **Larangan lampiran:** chat hanya menerima `body` teks (1–1000 karakter). Gambar, video, suara, dokumen, stiker, dan tautan unduhan **tidak didukung**: field lampiran ditolak 400 (`CHAT_ATTACHMENT_NOT_ALLOWED`) dan tombol lampiran tidak ditampilkan di UI.
+- **Pencatatan pelanggaran:** setiap percobaan pelanggaran dicatat di tabel `chat_moderation_logs` (type `contact`/`abuse`/`attachment`, pelaku, percakapan, potongan pesan yang disamarkan, waktu) untuk audit internal. Data ini tidak ditampilkan ke pengguna lain.
+- **Rate limit:** maksimal 20 pesan per menit per pengguna; melebihi batas → 429.
+- **Privasi:** admin tidak membaca isi chat secara rutin; akses hanya untuk audit pelanggaran atau laporan penyalahgunaan (Could). Pesan yang diblokir tidak disimpan sebagai `ChatMessage`.
+- **Alur sukses:** pelanggan membuka chat dari halaman toko/pesanan → percakapan dibuat/dimuat → kirim teks normal → pesan tersimpan, `lastMessageAt` diperbarui, unread count lawan bicara bertambah → pemilik membalas dengan aturan yang sama.
+- **Alur gagal:** percakapan milik pengguna lain 403/404; pesan kosong atau >1000 karakter 400; pelanggaran kontak/abuse/lampiran 400 dengan kode masing-masing; melebihi rate limit 429.
+- **Kasus tepi:** pesan yang mengandung nomor tetapi jelas bukan kontak (mis. kode pesanan `RTS-...`, angka stok) tidak boleh salah blokir — validasi harus membedakan pola nomor telepon dari kode pesanan; pesan yang diblokir tetap dihitung untuk rate limit; percakapan dengan toko `nonaktif` tetap dapat dibaca tetapi tidak ada transaksi baru.
+
 ## 7. Aturan bisnis dan status
 
 ### 7.1 Aturan bisnis
@@ -311,7 +347,14 @@ Prioritas memakai skema MoSCoW: Must (wajib ada untuk lomba), Should (sangat dii
 17. Semua endpoint pelanggan memerlukan role `CUSTOMER` dan token valid; `isActive` diperiksa pada setiap permintaan; endpoint publik storefront tidak memerlukan token; token pelanggan tidak bisa mengakses endpoint admin/owner/staff (403); rate limit login 10 percobaan per menit per alamat IP; token JWT berlaku 8 jam.
 18. Semua nominal rupiah tanpa desimal; semua waktu disimpan UTC dan ditampilkan WIB; input divalidasi DTO `whitelist` + `forbidNonWhitelisted`; secret hanya di environment variable.
 19. Pesanan bersifat append-only untuk pelanggan: pelanggan tidak bisa mengubah item, harga, total, atau menghapus pesanan; riwayat status dan item snapshot tidak bisa diubah pelanggan.
-20. Tidak ada pembayaran online, pengembalian dana, promo, komisi, atau pengiriman otomatis pada versi ini.
+20. Pada v2, tidak ada pembayaran online, pengembalian dana, promo, komisi, atau pengiriman otomatis. Pembayaran manual tetap default hingga Midtrans dikonfigurasi (rencana v3, P16 di bagian 6).
+21. **Pembayaran online (v3):** transaksi Midtrans dibuat server-side dengan nominal dari total pesanan (bukan dari klien); `order_id` unik dan tidak dapat dipakai ulang; status pembayaran hanya berubah melalui webhook Midtrans yang signature-nya valid; webhook bersifat idempoten.
+22. **Pembayaran tidak mengubah status pesanan.** `paymentStatus` (`belum`, `menunggu`, `dibayar`, `gagal`, `expired`, `refund`) terpisah dari `status` pesanan. Pembatalan pesanan oleh pelanggan hanya boleh selagi `pending`; transaksi online yang belum dibayar di-expire/cancel, transaksi yang sudah dibayar direfund manual di dashboard Midtrans.
+23. **Kredensial Midtrans rahasia.** `MIDTRANS_SERVER_KEY` hanya di backend/environment; webhook tidak memakai JWT tetapi wajib verifikasi signature; opsi pembayaran online disembunyikan bila konfigurasi tidak lengkap.
+24. **Chat hanya teks.** Tidak ada gambar, video, suara, dokumen, atau stiker; field lampiran ditolak 400 dan tombol lampiran tidak ditampilkan.
+25. **Kontak pribadi diblokir.** Nomor telepon/WhatsApp atau ajakan menghubungi di luar Ratis diblokir sebelum disimpan; pesan yang diblokir tidak masuk riwayat dan pengirim mendapat pesan sistem + kode error.
+26. **Pelecehan diblokir.** Kata kasar, ancaman, pelecehan, dan konten seksual diblokir/ditandai; pelanggaran dicatat untuk audit. Pesan yang diblokir tidak diteruskan ke lawan bicara.
+27. **Moderasi berlaku dua arah dan tidak diskriminatif.** Aturan yang sama berlaku untuk pelanggan dan pemilik; pelanggaran berulang dapat menyebabkan pembatasan fitur chat (kebijakan tim).
 
 ### 7.2 Transisi status pesanan
 
@@ -324,6 +367,21 @@ Prioritas memakai skema MoSCoW: Must (wajib ada untuk lomba), Should (sangat dii
 | diproses | dibatalkan | Pemilik atau staf | Alasan wajib; stok dikembalikan |
 
 Transisi selain yang tercantum ditolak dengan kode 409. Status `selesai` dan `dibatalkan` bersifat final. Pelanggan hanya berada di sisi pemicu `pending -> dibatalkan`.
+
+### 7.3 Transisi status pembayaran (rencana v3)
+
+Status pembayaran terpisah dari status pesanan. Pembayaran manual (`Tunai`/`Transfer Bank`) tetap dicatat sebagai `belum` sampai toko mengubahnya; pembayaran online mengikuti tabel berikut.
+
+| Dari | Ke | Pemicu | Syarat |
+| --- | --- | --- | --- |
+| belum | menunggu | Pelanggan memilih pembayaran online | Transaksi Midtrans berhasil dibuat |
+| menunggu | dibayar | Webhook Midtrans `capture`/`settlement` (fraud `accept`) | Signature valid; nominal cocok |
+| menunggu | gagal | Webhook `deny`/`cancel` | Signature valid |
+| menunggu | expired | Webhook `expire` | Signature valid |
+| dibayar | refund | Webhook `refund`/`partial_refund` atau aksi manual di dashboard | Signature valid |
+| gagal/expired | menunggu | Pelanggan membuat transaksi baru | Pesanan belum dibatalkan/selesai |
+
+Transisi status pembayaran tidak memicu otomatis transisi status pesanan. Pesanan `dibatalkan` tidak dapat menerima pembayaran baru.
 
 ## 8. Alur utama
 
@@ -396,6 +454,8 @@ Area pelanggan ditambahkan di frontend (saat ini hanya ada panel admin, pemilik,
 | `/pelanggan/notifikasi` | Notifikasi (9.11) | `CUSTOMER` |
 | `/pelanggan/profil` | Profil (9.12) | `CUSTOMER` |
 | `/pelanggan/profil/password` | Ganti kata sandi (9.13, Could) | `CUSTOMER` |
+| `/pelanggan/chat` | Chat pelanggan–pemilik (9.14; UI sudah ada) | `CUSTOMER` |
+| `/pelanggan/pesanan/:id/pembayaran` | Status pembayaran online (9.15; rencana v3) | `CUSTOMER` |
 
 **Aturan rute:**
 
@@ -653,6 +713,45 @@ Area pelanggan ditambahkan di frontend (saat ini hanya ada panel admin, pemilik,
 
 **Perilaku:** tidak ada reset password lewat email pada versi ini; kebijakan sesi setelah ganti password mengikuti implementasi auth.
 
+### 9.14 Chat pelanggan–pemilik (UI sudah ada, moderasi rencana v3)
+
+**Tujuan:** berkomunikasi dengan pemilik toko seputar produk/pesanan tanpa membagikan kontak pribadi.
+
+**Rute:** `/pelanggan/chat` (opsional: `/pelanggan/chat/:shopSlug` untuk membuka percakapan toko tertentu).
+
+**Komponen dan fitur:**
+
+1. Daftar percakapan per toko: foto/nama toko, pesan terakhir, waktu WIB, badge belum dibaca.
+2. Jendela chat teks: riwayat pesan, waktu, pengirim, indikator baca, dan input teks (1–1000 karakter) dengan penghitung.
+3. Tombol kirim berstatus loading; pesan yang gagal tidak mengosongkan isian.
+4. Banner peringatan moderasi (sekali per percakapan): "Dilarang membagikan kontak pribadi, mengirim gambar/video, atau berkata kasar."
+5. Tidak ada tombol lampiran gambar/video/suara/dokumen. Hanya teks.
+6. State kosong "Belum ada percakapan" dan tautan ke storefront untuk memulai chat dari halaman toko.
+7. Polling ringan (mis. 15–30 detik) dan saat tab kembali aktif.
+
+**Perilaku:** pesan yang mengandung nomor HP/WA atau kata kasar ditolak server dan ditampilkan sebagai toast/inline error berisi pesan sistem; pesan tidak muncul di riwayat. Klik percakapan menandai pesan lawan bicara sudah dibaca.
+
+**State khusus:** 400 `CHAT_CONTACT_BLOCKED`/`CHAT_ABUSE_BLOCKED`/`CHAT_ATTACHMENT_NOT_ALLOWED` menampilkan pesan jelas; 429 menampilkan "Terlalu banyak pesan, coba lagi sebentar"; 403/404 untuk percakapan yang bukan miliknya.
+
+### 9.15 Status pembayaran online Midtrans (rencana v3)
+
+**Tujuan:** memberi kepastian status pembayaran online tanpa mengubah alur status pesanan.
+
+**Rute:** `/pelanggan/pesanan/:id/pembayaran` (bisa juga tampil sebagai panel di detail pesanan).
+
+**Komponen dan fitur:**
+
+1. Ringkasan tagihan: kode pesanan, toko, total, metode pembayaran, dan `paymentStatus` dengan badge warna.
+2. Tombol "Bayar sekarang" yang membuka Snap Midtrans (popup/redirect) bila `paymentStatus` masih `belum`/`menunggu`/`gagal`/`expired`.
+3. Tombol "Cek status pembayaran" untuk memuat ulang status dari server (polling bertahap).
+4. Instruksi bahwa pembayaran online bersifat opsional dan pembayaran manual tetap tersedia sebelum transaksi dibuat.
+5. Riwayat singkat status pembayaran (dibuat, menunggu, dibayar/gagal/expired) dengan waktu WIB.
+6. Jika Midtrans belum dikonfigurasi, tombol dan opsi online tidak ditampilkan; halaman menjelaskan bahwa pembayaran dilakukan langsung ke toko.
+
+**Perilaku:** setelah pembayaran berhasil, `paymentStatus` menjadi `dibayar` dan pelanggan menerima notifikasi; status pesanan tetap sampai toko memproses. Menutup popup tidak membatalkan pesanan; pelanggan dapat membuka kembali atau membatalkan pesanan selagi `pending`.
+
+**State khusus:** transaksi `expired` menampilkan ajakan membuat transaksi baru; `gagal` menampilkan sebab umum dan tombol coba lagi; pesanan `dibatalkan`/`selesai` tidak menampilkan aksi bayar.
+
 ## 10. Kriteria penerimaan dan skenario uji
 
 Fitur dianggap selesai jika seluruh skenario Must di bawah lulus pada **versi yang sudah di-hosting**, bukan hanya di komputer lokal.
@@ -702,6 +801,19 @@ Fitur dianggap selesai jika seluruh skenario Must di bawah lulus pada **versi ya
 | T41 | Semua | Buka semua halaman pada layar ponsel 390 px | Aksi Must tetap dapat dilakukan; layout rapi |
 | T42 | Semua | Pelanggan membuka rute panel toko/admin langsung | Ditolak/dialihkan; data tidak tampil |
 | T43 | Semua | Logout lalu token lama dipakai | 401; tidak ada akses |
+| T44 | P16 | Checkout memilih pembayaran online saat Midtrans belum dikonfigurasi | Opsi online tidak tampil/400; tidak ada transaksi; pembayaran manual tetap bisa |
+| T45 | P16 | Membuat transaksi online dengan pesanan valid | `snapToken`/`redirectUrl` dikembalikan; nominal = total server; `paymentStatus = menunggu` |
+| T46 | P16 | Webhook Midtrans `settlement` valid dikirim dua kali | `paymentStatus = dibayar`; pengiriman kedua tidak menggandakan efek (idempoten) |
+| T47 | P16 | Webhook dengan signature salah atau nominal tidak cocok | 400/401; status pembayaran tidak berubah |
+| T48 | P16 | Pesanan dibatalkan sebelum/sesudah dibayar online | Sebelum bayar: transaksi di-expire/cancel. Sesudah bayar: refund manual di dashboard; status pesanan sesuai aturan batal |
+| T49 | P17 | Kirim pesan teks normal di chat | Tersimpan, tampil di kedua sisi, unread count benar |
+| T50 | P17 | Kirim nomor HP/WA dalam berbagai format (spasi, `+62`, `nol delapan`) | 400 `CHAT_CONTACT_BLOCKED`; pesan tidak tersimpan; pesan sistem tampil |
+| T51 | P17 | Kirim kata kasar/ancaman/pelecehan | 400 `CHAT_ABUSE_BLOCKED`; pesan tidak diteruskan; tercatat di log moderasi |
+| T52 | P17 | Kirim field lampiran gambar/video/dokumen atau tombol lampiran | 400 `CHAT_ATTACHMENT_NOT_ALLOWED`; tidak ada tombol lampiran |
+| T53 | P17 | Membuka/mengirim ke percakapan milik pelanggan lain | 403/404; data tidak tampil |
+| T54 | P17 | Kode pesanan `RTS-...` atau angka stok dikirim di chat | Tidak salah diblokir sebagai nomor telepon |
+| T55 | P17 | Kirim pesan melebihi rate limit | 429; pesan tidak tersimpan |
+| T56 | P16/P17 | Token pelanggan dipakai webhook/endpoint pemilik, atau sebaliknya | 401/403 sesuai peran |
 
 ## 11. Spesifikasi API
 
@@ -743,13 +855,32 @@ Fitur dianggap selesai jika seluruh skenario Must di bawah lulus pada **versi ya
 | Target | PATCH | `/notifications/:id/read` | Tandai satu dibaca | path: id | 200 | 403, 404 |
 | Target | PATCH | `/notifications/read-all` | Tandai semua dibaca | - | 200 | 401, 403 |
 | Target | GET/POST/PATCH/DELETE | `/me/addresses...` | Alamat tersimpan (Could) | - | - | 400, 401, 403, 404 |
+| Ada (dasar) | GET/POST | `/customer/chat/conversations`, `/customer/chat/shops/:slug/conversation`, `/customer/chat/conversations/:id/messages` | Chat pelanggan (teks) | token; body teks | 200/201: percakapan/pesan | 400, 401, 403, 404, 429 |
+| Ada (dasar) | GET/POST | `/owner/chat/conversations`, `/owner/chat/conversations/:id/messages` | Chat pemilik (teks) | token; body teks | 200/201: percakapan/pesan | 400, 401, 403, 404, 429 |
+| Target (v3) | POST | `/orders/me/:id/payment` | Buat transaksi Midtrans Snap | token | 201: `snapToken`, `redirectUrl`, `paymentStatus` | 400, 401, 403, 404, 409 |
+| Target (v3) | GET | `/orders/me/:id/payment` | Status pembayaran pesanan | token | 200: payment | 401, 403, 404 |
+| Publik (v3) | POST | `/payments/midtrans/notification` | Webhook notifikasi Midtrans | body notifikasi + signature | 200 | 400, 401 |
 
 **Catatan `POST /orders`:**
 
-- Saat ini `CreateOrderDto` hanya mendeklarasikan `shopSlug` + `items[{productId, quantity}]`; karena `whitelist` + `forbidNonWhitelisted`, mengirim `fulfillment`/`address`/`note`/`paymentMethod` **ditolak 400** sampai DTO dilengkapi; `paymentStatus` tetap tidak diterima dari klien (400).
-- Service membaca `(dto as any).fulfillment`, `address`, `note`, `paymentMethod`, `paymentStatus` namun saat ini tidak terisi; default pada DB: `fulfillment = 'ambil'`, `paymentMethod = 'Transfer Bank'`, `paymentStatus = 'belum'`, `address`/`note` null. PRD target melengkapi DTO (tanpa `paymentStatus`) agar sesuai kolom `orders`; service memberi `paymentStatus = 'belum'` dan tidak membacanya dari request.
+- `CreateOrderDto` saat ini sudah mendeklarasikan `shopSlug`, `items[{productId, quantity}]`, `fulfillment`, `address`, `note`, dan `paymentMethod`. Sisa target: `address` wajib (10–300 karakter) saat `fulfillment = antar`, `paymentMethod` dibatasi nilai yang disepakati, dan `paymentStatus` tetap tidak diterima dari klien (400).
+- Service masih membaca `(dto as any).paymentStatus`; ini harus dihapus agar `paymentStatus` selalu diisi server `belum` (hanya toko yang boleh mengubahnya). Default lain: `fulfillment = 'ambil'`, `paymentMethod = 'Transfer Bank'`, `address`/`note` null.
 - `quantity` bilangan bulat 1 sampai 99 per produk (`ArrayMinSize(1)`).
 - Pembuatan pesanan dalam satu transaksi; stok diperiksa ulang; kode `RTS-YYYYMMDD-XXXX`; snapshot `customerName`, `customerPhone`, `productName`, `unitPrice`; notifikasi `order_new` ke pemilik + staf aktif toko; `customerId` dari token.
+
+**Catatan pembayaran Midtrans (v3, rencana):**
+
+- Endpoint pembuatan transaksi dan webhook hanya aktif bila `MIDTRANS_SERVER_KEY` (dan kredensial terkait) tersedia; tanpa konfigurasi, opsi online ditolak 400 dan disembunyikan di UI.
+- `order_id` Midtrans harus unik per percobaan transaksi; gunakan kode pesanan atau kode pesanan + suffix (mis. `RTS-20261208-AB12-1`). Nominal `gross_amount` diambil dari `orders.total` (integer rupiah).
+- Webhook memverifikasi `signature_key = SHA512(order_id + status_code + gross_amount + serverKey)`; payload mentah disimpan untuk audit; pengiriman ulang Midtrans harus aman (idempotensi berdasarkan `transaction_id` dan status).
+- Status pembayaran tidak mengubah status pesanan; transisi status pesanan tetap mengikuti bagian 7.2.
+
+**Catatan chat dan moderasi (rencana v3):**
+
+- Endpoint chat yang ada hanya menerima `{ body: string }`; global `whitelist` + `forbidNonWhitelisted` membuat field `image`, `video`, `file`, `attachment`, dan sejenisnya otomatis 400.
+- Sebelum pesan disimpan, backend menjalankan normalisasi teks lalu deteksi kontak pribadi (pola nomor HP/WA, kata kunci `wa`/`whatsapp`/`hubungi`, dan variasi angka) serta daftar kata kasar. Pesan yang melanggar tidak dibuat sebagai `ChatMessage`.
+- Balasan error pelanggaran: `400` dengan `message` dan `code` `CHAT_CONTACT_BLOCKED`, `CHAT_ABUSE_BLOCKED`, atau `CHAT_ATTACHMENT_NOT_ALLOWED`. Pesan sistem ditampilkan sebagai toast/inline.
+- Setiap pelanggaran dicatat ke `chat_moderation_logs`; potongan pesan di-log dalam bentuk tersamarkan. Rate limit pesan 20/menit/pengguna.
 
 ## 12. Model data yang dipakai pelanggan
 
@@ -766,6 +897,9 @@ Pelanggan memakai model yang sudah ada; tidak perlu tabel baru untuk versi Must 
 | `order_status_histories` | id, orderId, fromStatus, toStatus, note, changedById, createdAt | Timeline; `changedById` pelanggan saat `pending -> dibatalkan` oleh pelanggan |
 | `stock_movements` | id, shopId, productId, orderId, type, delta, stockBefore, stockAfter, reason, actorId, createdAt | `OUT` saat pesanan dibuat; pengembalian saat dibatalkan; `actorId` = customerId saat pelanggan membatalkan |
 | `notifications` | id, userId, shopId, type, title, message, data, isRead, createdAt | Notifikasi pelanggan; `userId` = customerId |
+| `payments` (rencana v3) | id, orderId (unik), provider, midtransOrderId, snapToken, transactionId, method, status, grossAmount, paidAt, expiredAt, rawPayload, createdAt, updatedAt | Transaksi Midtrans; dipakai halaman status pembayaran |
+| `chat_conversations`, `chat_messages` (Ada) | Conversation: id, shopId, customerId, customerLastReadAt, ownerLastReadAt, lastMessageAt; ChatMessage: id, conversationId, senderId, body, createdAt | Chat pelanggan–pemilik; hanya teks |
+| `chat_moderation_logs` (rencana v3) | id, conversationId, senderId, type, excerpt, createdAt | Audit pelanggaran kontak/kata kasar/lampiran |
 
 **Catatan model:**
 
@@ -776,6 +910,9 @@ Pelanggan memakai model yang sudah ada; tidak perlu tabel baru untuk versi Must 
 - Indeks yang sudah ada: `orders(customerId)`, `orders(customerId, createdAt)`, `orders(shopId, status, createdAt)`, `notifications(userId, isRead, createdAt)`, `users(email)` unik, `shops(slug)` unik, `products(shopId, isActive)`, `order_status_histories(orderId, createdAt)`, `stock_movements(productId, createdAt)`.
 - P13 alamat tersimpan (Could) memerlukan tabel baru `customer_addresses`.
 - Pemasukan otomatis `FinanceTransaction` saat `selesai` adalah wewenang toko, tidak ditampilkan pelanggan.
+- **Pembayaran (v3):** `orders.paymentStatus` tetap `String`; nilai yang disepakati: `belum`, `menunggu`, `dibayar`, `gagal`, `expired`, `refund`. Tabel `payments` menyimpan detail transaksi Midtrans dan payload webhook terakhir; `orderId` unik mencegah dua transaksi aktif untuk satu pesanan (transaksi lama di-expire saat membuat yang baru).
+- **Chat (v3):** model `Conversation` dan `ChatMessage` sudah ada (teks). Tambahan `chat_moderation_logs` bersifat audit dan tidak diakses pelanggan. `ChatMessage` tidak menyimpan pesan yang diblokir. Lampiran tidak memiliki kolom karena tidak didukung.
+- `Payment` (v3) dan `ChatModerationLog` (v3) memerlukan migrasi Prisma baru; belum ada di schema saat ini.
 
 ## 13. Kebutuhan non-fungsional
 
@@ -792,6 +929,8 @@ Pelanggan memakai model yang sudah ada; tidak perlu tabel baru untuk versi Must 
 | Kompatibilitas | Chrome, Edge, Firefox, Safari terbaru + browser ponsel Android/iOS. |
 | Privasi | Data minimum; kontak pelanggan hanya untuk pesanan; tidak ada ekspor data pribadi pelanggan ke publik; notifikasi tidak membocorkan data orang lain. |
 | Pemeliharaan | Struktur modul NestJS (auth, storefront, orders, notifications); Swagger; seeding idempoten; frontend halaman pelanggan modular. |
+| Keamanan pembayaran (rencana v3) | `serverKey` Midtrans hanya di backend; webhook diverifikasi signature; nominal dari server; idempotensi webhook; tidak ada kredensial di repo/frontend. |
+| Moderasi chat (rencana v3) | Blokir kontak pribadi, kata kasar, dan lampiran sebelum disimpan; log audit; rate limit; pesan blokir tidak diteruskan; berlaku dua arah. |
 
 ## 14. Data seeding untuk demo
 
@@ -808,6 +947,9 @@ Juri harus bisa mencoba semua alur pelanggan tanpa menyiapkan data sendiri. Seed
 | Pesanan milik pelanggan demo | 4 | Satu tiap status `pending`, `diproses`, `selesai`, `dibatalkan`; item snapshot; riwayat; satu `pending` untuk uji pembatalan |
 | Notifikasi pelanggan | 4 | Campuran belum/sudah dibaca |
 | Riwayat stok | - | `OUT` pesanan + pengembalian pembatalan + pesanan `selesai` |
+| Percakapan chat demo (rencana v3) | 1–2 | Satu percakapan pelanggan demo dengan toko `aktif`, berisi pesan dua arah; satu contoh pesan yang diblokir tidak masuk riwayat |
+| Log moderasi chat demo (rencana v3) | 1–2 | Contoh pelanggaran `contact`/`abuse` untuk audit |
+| Transaksi Midtrans sandbox (rencana v3) | 1 | Hanya jika kredensial sandbox tersedia; tidak wajib untuk demo manual |
 
 Kredensial akun demo dicantumkan di README; seeding idempoten dan dijalankan otomatis saat deploy awal; data toko hanya `aktif` yang bisa dipesan.
 
@@ -826,6 +968,8 @@ Kredensial akun demo dicantumkan di README; seeding idempoten dan dijalankan oto
 | B5 | Notifikasi pelanggan + endpoint `/notifications...` | Modul notifikasi |
 | B6 | Profil pelanggan `PATCH /auth/me`, ganti password (Could) | Auth |
 | B7 | `GET /public/products` pencarian produk lintas toko (Could) | Modul storefront |
+| B8 | Pembayaran online Midtrans: tabel `payments`, pembuatan transaksi Snap, webhook + signature, status pembayaran (rencana v3) | B2, kredensial Midtrans |
+| B9 | Moderasi chat: normalisasi teks, deteksi kontak/abuse, larangan lampiran, log moderasi, rate limit (rencana v3) | Modul chat |
 
 **Frontend (membuat halaman UI role pelanggan — tahap berikutnya):**
 
@@ -839,8 +983,10 @@ Kredensial akun demo dicantumkan di README; seeding idempoten dan dijalankan oto
 | F6 | Notifikasi | B5 |
 | F7 | Profil, ganti password, alamat tersimpan (Could) | B6 |
 | F7b | Pencarian produk lintas toko (Could) | B7 |
+| F10 | Opsi dan status pembayaran online Midtrans (rencana v3) | B8 |
+| F11 | Chat dengan banner/peringatan moderasi dan tanpa lampiran (rencana v3) | B9 |
 | F8 | State, responsif 390 px, aksesibilitas, konsistensi visual | Semua |
-| F9 | Uji skenario T1-T43 pada versi hosting | Semua |
+| F9 | Uji skenario T1-T56 pada versi hosting | Semua |
 
 ### 15.2 Risiko dan mitigasi
 
@@ -861,6 +1007,11 @@ Kredensial akun demo dicantumkan di README; seeding idempoten dan dijalankan oto
 | UI memakai template atau bernuansa promosi | Melanggar rulebook (larangan template dan promosi), nilai berkurang | UI dibuat sendiri; tanpa banner iklan; teks bersifat informatif |
 | Rute publik tercampur dengan area login | Keranjang atau login tidak bisa dibuka tanpa token | Ikuti peta rute 9.0; uji T9, T10, T18 |
 | Pencarian produk lintas toko tidak tersedia | Pelanggan harus membuka toko satu per satu | Metrik dibatasi pada pencarian di dalam toko; P15 sebagai Could |
+| Midtrans belum disetup/kredensial salah | Opsi pembayaran online gagal dipakai | Sembunyikan opsi online bila env kosong; manual tetap default; aktifkan setelah sandbox siap |
+| Webhook tidak terkirim/duplikat | Status pembayaran tidak sinkron | Verifikasi signature, idempotensi, endpoint cek status, rekonsiliasi manual di dashboard |
+| Moderasi salah blokir (false positive) | Pesan wajar ikut diblokir | Normalisasi teks + pengecualian kode pesanan; pesan error jelas; log untuk evaluasi |
+| Pengguna mengakali filter kontak | Kontak pribadi tetap lolos | Normalisasi berlapis (leetspeak, spasi, angka tersamar), kata kunci, dan review log |
+| Lampiran/gambar disalahgunakan | Konten tidak pantas tersebar | Tolak field lampiran di DTO dan sembunyikan tombol lampiran di UI |
 
 ### 15.3 Keputusan tim
 
@@ -879,6 +1030,9 @@ Kredensial akun demo dicantumkan di README; seeding idempoten dan dijalankan oto
 13. **Rute dan login.** Storefront publik di `/`, satu halaman login bersama di `/masuk`, dan halaman yang bisa dipakai tanpa login tidak berada di bawah `/pelanggan` (peta rute di bagian 9.0).
 14. **Pencarian produk.** Pencarian produk pada versi ini hanya di dalam halaman toko; pencarian lintas toko menjadi fitur Could (P15) dan memerlukan endpoint baru.
 15. **Status pembayaran.** `paymentStatus` tidak dikirim oleh pelanggan; server mengisinya `belum` dan hanya toko yang dapat mengubahnya.
+16. **Pembayaran online opsional (rencana v3).** Pembayaran manual tetap default. Midtrans Snap dipakai untuk pembayaran online; status pembayaran terpisah dari status pesanan dan perubahan status pesanan tetap wewenang toko.
+17. **Pembayaran tidak mengubah status pesanan.** Kesuksesan pembayaran hanya mengubah `paymentStatus` menjadi `dibayar` dan mengirim notifikasi; pemrosesan tetap mengikuti alur pemilik/staf.
+18. **Chat hanya teks dengan moderasi.** Kontak pribadi (HP/WA), kata kasar/pelecehan, serta gambar/video/dokumen diblokir; pesan yang diblokir tidak disimpan/diteruskan dan dicatat untuk audit.
 
 ## Catatan revisi (versi 2)
 
@@ -891,3 +1045,10 @@ Kredensial akun demo dicantumkan di README; seeding idempoten dan dijalankan oto
 - Ditambahkan catatan sinkronisasi token 8 jam dan rate limit 10 per menit dengan PRD Admin.
 - Ditambahkan risiko rulebook (template dan promosi), rute, dan pencarian produk; keputusan tim 13 sampai 15.
 - Kalimat hak akses "Membuat pesanan" dan lingkup "pesanan manual" diperjelas.
+
+## Catatan revisi (versi 3, rencana)
+
+- Menambahkan **P16 Pembayaran online via Midtrans** (rencana v3): metode pembayaran online opsional, tabel `payments`, pembuatan transaksi Snap, webhook dengan verifikasi signature, idempotensi, dan pemisahan `paymentStatus` dari status pesanan. Pembayaran manual tetap default dan opsi online disembunyikan sampai Midtrans dikonfigurasi.
+- Menambahkan **P17 Chat pelanggan–pemilik dengan moderasi privasi** (rencana v3): chat hanya teks, blokir nomor HP/WhatsApp/kontak pribadi, blokir kata kasar/pelecehan, larangan lampiran gambar/video/dokumen, pesan sistem, log moderasi, dan rate limit. Endpoint chat dasar dan UI `/pelanggan/chat` yang sudah ada tetap dipakai.
+- Memperbarui bagian 2 (metrik), 4.1/4.2 (lingkup), 5 (fitur P16–P17), 6 (spesifikasi P16–P17), 7 (aturan bisnis 21–27 dan 7.3 transisi status pembayaran), 9.0 (rute chat dan status pembayaran), 9.14–9.15 (UI), 10 (T44–T56), 11.2 (endpoint chat/Midtrans), 12 (model `payments` dan `chat_moderation_logs`), 13 (keamanan/moderasi), 14 (seed chat/payment), dan 15 (tahap B8–B9, F10–F11, risiko, keputusan 16–18).
+- Kedua fitur ditandai **rencana v3** karena Midtrans belum disetup dan moderasi chat belum diimplementasikan; PRD v2 tetap menjadi acuan fitur Must yang sedang dikerjakan.
